@@ -7,25 +7,36 @@ AGSoft_Minimax_H3_Latent_Upscaler_Segments.py
 Потоковый посегментный апскейл + refine + декод длинных латентов MiniMax H3.
 Латент режется по временной сетке модели (17k+5 кадров), каждый сегмент
 апскейлится обученной 3D-сетью, уточняется семплером и декодируется tiled-VAE,
-пиксели сразу кодируются в чанк на диске и освобождают RAM. Чекпоинты фаз
-(up / ref / mp4) живут в temp-папке ComfyUI и очищаются при рестарте.
-Финальная сборка — ffmpeg concat чанков + mux аудио, результат в output.
-Длительность ролика и синхрон звука сохраняются кадр в кадр. Общий
-latent-выход отдаёт сшитый refine-видеолатент вместе с исходным аудио одним
-AV-паком, поэтому цепочка Segments → Segments делает второй проход апскейла
-со сквозным звуком; сшивка выполняется только при подключённом выходе.
+пиксели сразу кодируются в чанк на диске и освобождают RAM. Переносимая голова
+РЕ-ПРОЕЦИРУЕТСЯ через VAE: окно lead+overlap декодированных пикселей кодируется
+обратно, поэтому каждый контекст лежит точно на многообразии VAE и структурный
+смаз не накапливается по цепочке из десятков сегментов. Чекпоинты фаз
+(up / ref / mp4) и финальная сборка живут ТОЛЬКО в temp-папке ComfyUI и
+очищаются при рестарте; в output ничего не пишется. Финальная сборка — ffmpeg
+concat чанков + mux аудио. Длительность ролика и синхрон звука сохраняются кадр
+в кадр. Общий latent-выход отдаёт сшитый refine-видеолатент вместе с исходным
+аудио одним AV-паком, поэтому цепочка Segments → Segments делает второй проход
+апскейла со сквозным звуком; сшивка выполняется только при подключённом выходе.
 ---
 Streaming per-segment upscale + refine + decode of long MiniMax H3 latents.
 The latent is cut on the model temporal grid (17k+5 frames); each segment is
 upscaled by the learned 3D network, refined by the sampler and decoded by the
-tiled VAE; pixels are immediately encoded to a disk chunk and free RAM. Phase
-checkpoints (up / ref / mp4) live in the ComfyUI temp folder and are cleared on
-restart. Final assembly is an ffmpeg concat of chunks plus audio mux; the
-result file is written to output. Duration and audio sync are preserved frame
-for frame. The common latent output returns the stitched refined video joined
-with the source audio as one AV pack, so a Segments → Segments chain runs a
-second upscale pass with passthrough sound; stitching runs only when linked.
+tiled VAE; pixels are immediately encoded to a disk chunk and free RAM. The
+carried head is RE-PROJECTED through the VAE: the lead+overlap window of decoded
+pixels is encoded back, so every context lies exactly on the VAE manifold and
+structural smear does not accumulate across dozens of segments. Phase
+checkpoints (up / ref / mp4) and the final assembly live ONLY in the ComfyUI
+temp folder and are cleared on restart; nothing is written to output. Final
+assembly is an ffmpeg concat of chunks plus audio mux. Duration and audio sync
+are preserved frame for frame. The common latent output returns the stitched
+refined video joined with the source audio as one AV pack, so a
+Segments → Segments chain runs a second upscale pass with passthrough sound;
+stitching runs only when linked.
 Возможности / Features:
+⚡ Ре-проекция головы через VAE: переносимый контекст всегда на многообразии,
+структурный смаз не накапливается даже на 14+ отрезках
+VAE round-trip of the carried head: the context always lies on the manifold,
+structural smear does not accumulate even across 14+ segments
 ⚡ Пресеты сегмента 1/2/3/4/5/10/15/20/25/30 с + custom; дефолт 124 кадра (5 с)
 Segment presets 1/2/3/4/5/10/15/20/25/30 s + custom; default 124 frames (5 s)
 ⚡ Аудио сквозное на ВСЕХ сегментах: нулевая маска его члена joint AV-пака
@@ -68,12 +79,16 @@ Chainable latent output: stitched refined video + source audio as one AV pack;
 a Segments → Segments chain runs a second upscale pass with passthrough sound
 ⚡ Сшивка только при подключённом latent-выходе: без линка RAM остаётся O(1)
 Stitching only when the latent output is linked: unlinked RAM stays O(1)
+⚡ Все файлы только в ComfyUI/temp: в output ничего не создаётся
+All files live only in ComfyUI/temp: nothing is created in output
+⚡ Четыре выхода: latent, audio, video, filepath
+Four outputs: latent, audio, video, filepath
 ⚡ Ранняя защита входа: аудио-сигнатура Bx32xDxT и пустая заглушка отклоняются
 с понятным текстом вместо дампа шейпа
 Early input guard: the Bx32xDxT audio signature and an empty placeholder are
 rejected with a clear message instead of a shape dump
 Автор / Author: AGSoft
-Дата / Date: 01.12.2026
+Дата / Date: 02.12.2026
 ==============================================================================
 """
 import os
@@ -107,7 +122,7 @@ except Exception:
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
-# print("[AGSoft Minimax H3 Latent Upscaler Segments] v12.04 loaded ")
+# print("[AGSoft Minimax H3 Latent Upscaler Segments] v12.05 loaded (VAE round-trip of carried head, temp-only outputs)")
 
 # ------------------------------------------------------------------------------
 # Константы / Constants
@@ -118,6 +133,7 @@ if _LATENT_UPSCALE_FOLDER not in folder_paths.folder_names_and_paths:
         _LATENT_UPSCALE_FOLDER,
         os.path.join(folder_paths.models_dir, _LATENT_UPSCALE_FOLDER),
     )
+
 VAE_DOWNSAMPLE = 16
 H3_VIDEO_CHANNELS = 24
 H3_AUDIO_CHANNELS = 32
@@ -136,11 +152,9 @@ MIN_SEGMENT_LATENTS = 12     # 39 кадров — минимальный сег
 BASE_POOL_DIV = 8            # масштаб локальной статистики тона / local tone statistics scale
 TONE_EPS = 1e-4              # порог значимости локального усиления / local gain significance
 VIDEO_TIMESCALE = 12288      # 24 fps * 512: целый тик на кадр / 24 fps * 512: whole tick per frame
-PLACEHOLDER_SIZE = 64
 DEFAULT_AUDIO_SAMPLE_RATE = 32000
-PREVIEW_FRAMES = 4
-LATENT_OUTPUT_INDEX = 4      # слот выхода latent в RETURN_TYPES / latent slot in RETURN_TYPES
-LOG_PREFIX = "[AGSoft Minimax H3 Latent Upscaler Segments]"
+LATENT_OUTPUT_INDEX = 0      # слот выхода latent в RETURN_TYPES / latent slot in RETURN_TYPES
+LOG_PREFIX = "[AGSoft Minimax H3 Latent Upscaler Segments] "
 SEG_PRESETS = [
     "1s (39)", "2s (56)", "3s (73)", "4s (107)", "5s (124)", "10s (243)",
     "15s (362)", "20s (481)", "25s (600)", "30s (736)", "custom",
@@ -603,10 +617,10 @@ def _detect_arch(sd: dict) -> dict:
         m = re.match(r"out_blocks\.(\d+)\.in_layers\.", k)
         if m:
             out_ids.add(int(m.group(1)))
-        m = re.match(r"in_blocks\.(\d+)\.dwconv.weight", k)
+        m = re.match(r"in_blocks\.(\d+)\.dwconv\.weight", k)
         if m:
             t_in.add(int(m.group(1)))
-        m = re.match(r"out_blocks\.(\d+)\.dwconv.weight", k)
+        m = re.match(r"out_blocks\.(\d+)\.dwconv\.weight", k)
         if m:
             t_out.add(int(m.group(1)))
     if in_ids:
@@ -947,7 +961,8 @@ async def _assemble(chunk_paths: list, wav_path, out_path: str) -> None:
     list_path = os.path.join(os.path.dirname(out_path), "concat_list.txt")
     with open(list_path, "w", encoding="utf-8") as f:
         for p in chunk_paths:
-            f.write(f"file '{p}'\n")
+            safe_p = p.replace("\\", "/")
+            f.write(f"file '{safe_p}'\n")
     args = ["-y", "-fflags", "+genpts", "-f", "concat", "-safe", "0", "-i", list_path]
     if wav_path:
         args += ["-i", wav_path, "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
@@ -965,19 +980,9 @@ class AGSoftMinimaxH3LatentUpscalerSegments:
     CATEGORY = "AGSoft/MiniMaxH3"
     FUNCTION = "process"
     WEB_DIRECTORY = "./web"
-    RETURN_TYPES = ("VIDEO", "STRING", "IMAGE", "AUDIO", "LATENT")
-    RETURN_NAMES = ("video", "filepath", "preview_images", "audio", "latent")
+    RETURN_TYPES = ("LATENT", "AUDIO", "VIDEO", "STRING")
+    RETURN_NAMES = ("latent", "audio", "video", "filepath")
     OUTPUT_TOOLTIPS = (
-        _T("Final assembled video file (ffmpeg concat of segment chunks + audio). "
-           "Duration and lip sync equal the source clip frame for frame.",
-           "Финальный собранный видеофайл (ffmpeg concat чанков сегментов + аудио). "
-           "Длительность и синхрон губ равны исходному ролику кадр в кадр."),
-        _T("Absolute path of the final video in the output folder.",
-           "Абсолютный путь финального видео в папке output."),
-        _T("First frames of the movie as a lightweight preview tensor.",
-           "Первые кадры ролика как лёгкий превью-тензор."),
-        _T("Decoded audio of the source latent (passes through untouched).",
-           "Декодированное аудио исходного латента (проходит без изменений)."),
         _T("Stitched refined latent as ONE pack: upscaled video + untouched source audio "
            "(joint AV NestedTensor) when the source had audio, plain video latent otherwise. "
            "Feed another Segments node for a second upscale pass with passthrough sound, or "
@@ -986,40 +991,55 @@ class AGSoftMinimaxH3LatentUpscalerSegments:
            "(совместный AV NestedTensor), если у источника был звук; иначе обычный видеолатент. "
            "Подавайте на второй Segments для ещё одного прохода апскейла со сквозным звуком или на "
            "H3-совместимые декодеры. Собирается только при подключённом выходе — без линка RAM O(1)."),
+        _T("Decoded audio of the source latent (passes through untouched).",
+           "Декодированное аудио исходного латента (проходит без изменений)."),
+        _T("Assembled movie as a TEMP file (ffmpeg concat of segment chunks + audio). "
+           "Duration and lip sync equal the source clip frame for frame. Nothing is written "
+           "to the output folder.",
+           "Собранный ролик как ВРЕМЕННЫЙ файл (ffmpeg concat чанков сегментов + аудио). "
+           "Длительность и синхрон губ равны исходному ролику кадр в кадр. В папку output "
+           "ничего не пишется."),
+        _T("Absolute path of the assembled video inside the ComfyUI temp folder.",
+           "Абсолютный путь собранного видео внутри temp-папки ComfyUI."),
     )
     DESCRIPTION = (
-        "🎬AGSoft Minimax H3 Latent Upscaler Segments.\n"
+        "🎬🧊AGSoft Minimax H3 Latent Upscaler Segments.\n"
         "Streaming per-segment pipeline for long MiniMax H3 latents: the video is cut on the model "
         "temporal grid (17k+5 frames), each segment is upscaled by the learned 3D network, refined "
         "by the built-in sampler and decoded by the tiled VAE; pixels are encoded to a disk chunk "
-        "immediately so RAM stays flat for 30 s / 2 min / 5 min movies. Phase checkpoints live in "
-        "the ComfyUI temp folder (cleared on restart) and give in-session resume. AUDIO IS "
-        "PASSTHROUGH ON EVERY SEGMENT: the model needs the joint AV pack, so the track stays in it "
-        "but carries a zero denoise mask on its own member — the sampler reads it as finished and "
-        "draws the lips against the original track from the very first frame; the shipped audio is "
-        "the source audio, decoded once. Segment starts are always multiples of 5 latents, so the "
-        "(1,4,4,4,4) cycle phase never shifts and the output duration equals the source frame for "
-        "frame. Chunks are encoded without B-frames on a single video timescale, so packet "
-        "timestamps stay monotonic across joins. Every segment's tone is anchored to its own "
-        "upscaled source on two moments: local brightness AND local contrast gain, so neither "
+        "immediately so RAM stays flat for 30 s / 2 min / 5 min movies. CONTINUITY WITHOUT "
+        "ACCUMULATION: the carried head is RE-PROJECTED through the VAE — the lead+overlap pixel "
+        "window of the previous segment is encoded back to latents, so every context the model "
+        "sees lies exactly on the VAE manifold; without this, a 4-step refined head is slightly "
+        "off-manifold and the error compounds over a dozen segments into smear and posterization. "
+        "AUDIO IS PASSTHROUGH ON EVERY SEGMENT: the model needs the joint AV pack, so the track "
+        "stays in it but carries a zero denoise mask on its own member — the sampler reads it as "
+        "finished and draws the lips against the original track from the very first frame; the "
+        "shipped audio is the source audio, decoded once. Segment starts are always multiples of "
+        "5 latents, so the (1,4,4,4,4) cycle phase never shifts and the output duration equals the "
+        "source frame for frame. Chunks are encoded without B-frames on a single video timescale, "
+        "so packet timestamps stay monotonic across joins. Every segment's tone is anchored to its "
+        "own upscaled source on two moments: local brightness AND local contrast gain, so neither "
         "exposure nor contrast can accumulate down the head chain even with twenty short segments. "
         "The overlap sits on the same 5k+2 grid: 7 latents (22 frames) for long segments, 2 latents "
         "(5 frames) for short ones; that head is replaced with the previous segment's finished tail "
         "and held with a zero noise mask during refine, then fixed bit-exact and trimmed, so joins "
         "carry no blending, no ghosting and no motion jump. The decode lead-in is taken BEFORE the "
-        "overlap window. The latent output returns the stitched refined video joined with the "
-        "untouched source audio as one AV pack (plain video without audio), built only when that "
-        "output is linked, so a second Segments node can chain another upscale pass with passthrough "
-        "sound. Final assembly is an ffmpeg concat plus audio mux into output. Only the MiniMax H3 "
-        "3D upscaler checkpoint family (conv_in / in_blocks / out_blocks) is supported; other SR "
-        "families are rejected early.\n"
+        "overlap window. ALL FILES (phase checkpoints, chunks, wav, assembly) live ONLY in the "
+        "ComfyUI temp folder and are cleared on restart; nothing is created in output. Four "
+        "outputs: latent (stitched refined video + source audio, built only when linked), audio, "
+        "video (temp file), filepath. Only the MiniMax H3 3D upscaler checkpoint family "
+        "(conv_in / in_blocks / out_blocks) is supported; other SR families are rejected early.\n"
         "---\n"
         "🎬🧊AGSoft Minimax H3 Latent Upscaler Segments.\n"
         "Потоковый посегментный конвейер для длинных латентов MiniMax H3: видео режется по временной "
         "сетке модели (17k+5 кадров), каждый сегмент апскейлится обученной 3D-сетью, уточняется "
         "встроенным семплером и декодируется tiled VAE; пиксели сразу кодируются в чанк на диске, "
-        "поэтому RAM не растёт для роликов 30 с / 2 мин / 5 мин. Чекпоинты фаз живут в temp-папке "
-        "ComfyUI (очищаются при рестарте) и дают resume внутри сессии. ЗВУК СКВОЗНОЙ НА КАЖДОМ "
+        "поэтому RAM не растёт для роликов 30 с / 2 мин / 5 мин. НЕПРЕРЫВНОСТЬ БЕЗ НАКОПЛЕНИЯ: "
+        "переносимая голова РЕ-ПРОЕЦИРУЕТСЯ через VAE — пиксельное окно lead+overlap предыдущего "
+        "сегмента кодируется обратно в латент, поэтому любой контекст, который видит модель, лежит "
+        "точно на многообразии VAE; без этого голова, уточнённая за 4 шага, слегка вне многообразия, "
+        "и ошибка накапливается за десяток сегментов в смаз и постеризацию. ЗВУК СКВОЗНОЙ НА КАЖДОМ "
         "СЕГМЕНТЕ: модели нужен совместный AV-пак, поэтому дорожка остаётся в нём, но несёт нулевую "
         "маску денойзинга на своём члене — семплер читает её как готовую и рисует губы под оригинал "
         "с самого первого кадра; в файл уходит исходный звук, декодированный один раз. Старты "
@@ -1032,12 +1052,12 @@ class AGSoftMinimaxH3LatentUpscalerSegments:
         "7 латентов (22 кадра) для длинных сегментов, 2 латента (5 кадров) для коротких; голова "
         "заменяется готовым хвостом предыдущего сегмента и удерживается нулевой noise-маской при "
         "refine, затем фиксируется побитово и отбрасывается — на стыках нет бленда, раздвоения и "
-        "рывка движения. Lead-in для декода берётся ДО окна перекрытия. Latent-выход отдаёт сшитый "
-        "refine-видеолатент вместе с нетронутым исходным аудио одним AV-паком (без звука — обычный "
-        "видеолатент) и собирается только при подключённом выходе, поэтому второй Segments может "
-        "сделать ещё один проход апскейла со сквозным звуком. Финальная сборка — ffmpeg concat + "
-        "mux аудио в output. Поддерживается только семейство 3D-апскейлеров MiniMax H3 "
-        "(conv_in / in_blocks / out_blocks); другие семейства SR отклоняются сразу."
+        "рывка движения. Lead-in для декода берётся ДО окна перекрытия. ВСЕ файлы (чекпоинты фаз, "
+        "чанки, wav, сборка) живут ТОЛЬКО в temp-папке ComfyUI и очищаются при рестарте; в output "
+        "ничего не создаётся. Четыре выхода: latent (сшитый refine-видеолатент + исходное аудио, "
+        "собирается только при линке), audio, video (temp-файл), filepath. Поддерживается только "
+        "семейство 3D-апскейлеров MiniMax H3 (conv_in / in_blocks / out_blocks); другие семейства "
+        "SR отклоняются сразу."
     )
 
     @classmethod
@@ -1140,8 +1160,8 @@ class AGSoftMinimaxH3LatentUpscalerSegments:
                 "Refine denoise of the VIDEO (only without custom sigmas). Audio is never denoised.",
                 "Денойзинг refine для ВИДЕО (только без своих сигм). Звук не денойзится никогда.")}),
             "vae": ("VAE", {"tooltip": _T(
-                "Video VAE for tiled per-segment decode. Required for the video output.",
-                "Video VAE для посегментного tiled-декода. Нужен для выхода видео.")}),
+                "Video VAE for tiled per-segment decode and head re-projection. Required.",
+                "Video VAE для посегментного tiled-декода и ре-проекции головы. Обязателен.")}),
             "audio_vae": ("VAE", {"tooltip": _T(
                 "Audio VAE for the final audio decode.", "Audio VAE для финального декода аудио.")}),
             "tile_size": ("INT", {"default": 512, "min": 64, "max": 4096, "step": 32, "tooltip": _T(
@@ -1152,9 +1172,6 @@ class AGSoftMinimaxH3LatentUpscalerSegments:
                 "Video VAE frames decoded per pass.", "Кадров видео-VAE за один проход.")}),
             "temporal_overlap": ("INT", {"default": 8, "min": 4, "max": 4096, "step": 4, "tooltip": _T(
                 "Video VAE temporal overlap in frames.", "Временное перекрытие видео-VAE в кадрах.")}),
-            "filename_prefix": ("STRING", {"default": "AGSoft_H3_Segments", "tooltip": _T(
-                "Prefix of the final file in the output folder.",
-                "Префикс финального файла в папке output.")}),
         }
         hidden = {"prompt": "PROMPT", "unique_id": "UNIQUE_ID"}
         return {"required": required, "optional": optional, "hidden": hidden}
@@ -1207,6 +1224,22 @@ class AGSoftMinimaxH3LatentUpscalerSegments:
                 if torch.cuda.is_available():
                     torch.cuda.empty_cache()
         raise RuntimeError(f"Tiled decode failed after retries / tiled-декод не удался: {last_err}")
+
+    def _encode_head(self, vae, pixels_fhwc: torch.Tensor, n: int):
+        """Ре-проекция окна пикселей [F,H,W,C] в латент и взятие последних n
+        латент-кадров: голова следующего сегмента ложится на многообразие VAE.
+        Re-project a pixel window [F,H,W,C] to latent and take its last n
+        latent frames: the next segment head lands on the VAE manifold."""
+        try:
+            x = pixels_fhwc.clamp(0.0, 1.0).permute(3, 0, 1, 2).unsqueeze(0).contiguous()
+            lat = vae.encode(x)
+            if lat.shape[2] < n:
+                return None
+            return lat[:, :, -n:].detach().cpu()
+        except Exception as e:
+            logger.warning("%s head re-projection failed, fallback to raw tail: %s",
+                           LOG_PREFIX, e)
+            return None
 
     def _decode_audio(self, audio_vae, audio_latent: torch.Tensor):
         try:
@@ -1302,8 +1335,7 @@ class AGSoftMinimaxH3LatentUpscalerSegments:
                 offload_after_upscale, model, positive, seed, steps, cfg, sampler_name,
                 scheduler, crf, negative=None, sigmas=None, denoise=0.35, vae=None,
                 audio_vae=None, tile_size=512, overlap=64, temporal_size=64,
-                temporal_overlap=8, filename_prefix="AGSoft_H3_Segments",
-                prompt=None, unique_id=None) -> tuple:
+                temporal_overlap=8, prompt=None, unique_id=None) -> tuple:
         if not model_name or model_name == " ":
             raise ValueError(f"Place checkpoints into models/{_LATENT_UPSCALE_FOLDER}/ / "
                              f"положите чекпоинты в models/{_LATENT_UPSCALE_FOLDER}/")
@@ -1328,7 +1360,7 @@ class AGSoftMinimaxH3LatentUpscalerSegments:
         run_key = _tensor_hash(video_in) + "_" + hashlib.blake2b(
             f"{model_name}|{mode}|{scale}|{width}|{height}|{megapixels}|{align}|"
             f"{keep_proportion}|{device}|{precision}|{seg_frames}|{seed}|{steps}|{cfg}|"
-            f"{sampler_name}|{scheduler}|{denoise}|grid5ov{ov_lat}audio2".encode("utf-8"),
+            f"{sampler_name}|{scheduler}|{denoise}|grid5ov{ov_lat}audio2roundtrip1".encode("utf-8"),
             digest_size=8).hexdigest()
         run_dir = _run_dir(run_key)
         pos_global = _retarget_keyframes(positive, target_h, target_w, model_name,
@@ -1339,7 +1371,7 @@ class AGSoftMinimaxH3LatentUpscalerSegments:
         pbar = comfy.utils.ProgressBar(total_steps)
         chunk_paths = []
         prev_ref = None
-        preview = None
+        carry_pixels = None
         done_frames = 0
         for i, (start, end) in enumerate(plans):
             seg_t = end - start
@@ -1360,14 +1392,17 @@ class AGSoftMinimaxH3LatentUpscalerSegments:
             seg_ref = _load_latent(ref_path) if os.path.exists(ref_path) else None
             if seg_ref is None:
                 pos_seg = _reindex_keyframes(pos_global, offset_f, seg_f)
-                # Masked hold: голова перекрытия = готовый хвост предыдущего
-                # сегмента; у первого сегмента головы нет, маска единичная.
-                # Masked hold: overlap head = previous finished tail; the first
-                # segment has no head, so its mask is all ones.
+                # Голова берётся из ре-проецированных пикселей предыдущего
+                # сегмента: контекст гарантированно на многообразии VAE.
+                # The head comes from the previous segment's re-projected
+                # pixels: the context is guaranteed on the VAE manifold.
                 hold_tail = None
-                sample_video = seg_up
-                if prev_ref is not None and seg_up.shape[2] >= ov_lat:
+                if carry_pixels is not None:
+                    hold_tail = self._encode_head(vae, carry_pixels, ov_lat)
+                if hold_tail is None and prev_ref is not None and seg_up.shape[2] >= ov_lat:
                     hold_tail = prev_ref[:, :, -ov_lat:]
+                sample_video = seg_up
+                if hold_tail is not None:
                     sample_video = _splice_head(seg_up, hold_tail)
                 mask = _hold_mask(sample_video, ov_lat if hold_tail is not None else 0)
                 audio_slice = None
@@ -1397,7 +1432,14 @@ class AGSoftMinimaxH3LatentUpscalerSegments:
                 _save_latent(ref_path, seg_ref)
                 del samples, sample_video
             pbar.update(1)
-            if not os.path.exists(mp4_path):
+            next_carry = None
+            have_chunk = os.path.exists(mp4_path)
+            has_next = i + 1 < len(plans)
+            next_ref = os.path.join(run_dir, f"seg_{i + 1:04d}_ref.safetensors") if has_next else None
+            need_carry = has_next and not os.path.exists(next_ref)
+            if have_chunk and not need_carry:
+                done_frames += seg_f - (ov_frames if i > 0 else 0)
+            else:
                 lead, drop = _leadin_slice(prev_ref, ov_lat)
                 if lead is not None:
                     decode_in = torch.cat([lead.to(seg_ref.dtype), seg_ref], dim=2)
@@ -1408,28 +1450,45 @@ class AGSoftMinimaxH3LatentUpscalerSegments:
                                             temporal_size, temporal_overlap)
                 if pixels.dim() == 5:
                     pixels = pixels.reshape(-1, pixels.shape[-3], pixels.shape[-2], pixels.shape[-1])
-                pixels = pixels[drop:]
+                raw = pixels
+                # Окно lead+overlap для ре-проекции головы: 17+22 кадра дают
+                # 12 латентов, последние 7 = перекрытие. У первого сегмента
+                # окно берётся с хвоста его собственных кадров.
+                # Lead+overlap window for the head re-projection: 17+22 frames
+                # give 12 latents, the last 7 are the overlap. For the first
+                # segment the window is taken from the tail of its own frames.
+                if need_carry:
+                    if drop > 0:
+                        need = drop + ov_frames
+                        win = raw[:need] if raw.shape[0] >= need else None
+                    else:
+                        need = _frame_count(LEADIN_LATENTS) + ov_frames
+                        win = raw[-need:] if raw.shape[0] >= need else None
+                    if win is not None:
+                        next_carry = win.detach().cpu().float().clone()
+                pixels = raw[drop:]
                 if i > 0:
                     # Перекрытие идентично хвосту предыдущего чанка — отбрасываем
                     # ровно его пиксельную длину, длительность не меняется.
                     # The overlap equals the previous chunk tail — trim exactly
                     # its pixel length, duration stays unchanged.
                     pixels = pixels[ov_frames:]
-                if preview is None and pixels.shape[0] > 0:
-                    preview = pixels[:PREVIEW_FRAMES].clone().cpu()
-                _run_coro_blocking(_encode_chunk(pixels, mp4_path, H3_FPS, int(crf)))
-                done_frames += int(pixels.shape[0])
-                del pixels, decode_in
-            else:
-                done_frames += seg_f - (ov_frames if i > 0 else 0)
+                written = int(pixels.shape[0])
+                if not have_chunk:
+                    _run_coro_blocking(_encode_chunk(pixels, mp4_path, H3_FPS, int(crf)))
+                done_frames += written
+                del pixels, raw, decode_in
             chunk_paths.append(mp4_path)
             pbar.update(1)
             prev_ref = seg_ref
+            carry_pixels = next_carry
             del seg_up
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
             _log(f"[seg {i + 1}/{len(plans)}] lat {start}:{end} (T={seg_t}) frames={seg_f} "
-                 f"delivered={seg_f - (ov_frames if i > 0 else 0)} time={time.time() - t0:.2f}s")
+                 f"delivered={seg_f - (ov_frames if i > 0 else 0)} "
+                 f"head={'vae' if carry_pixels is not None else 'raw'} "
+                 f"time={time.time() - t0:.2f}s")
         # Общий латент собираем только по запросу графа: сшитый refine-видеолатент
         # + исходное аудио одним паком; без линка RAM остаётся O(1).
         # Build the common latent only on graph demand: stitched refined video +
@@ -1437,12 +1496,6 @@ class AGSoftMinimaxH3LatentUpscalerSegments:
         latent_out = None
         if _latent_output_used(prompt, unique_id):
             latent_out = _stitch_latent(run_dir, plans, ov_lat, t_total, audio_in)
-        out_dir = os.path.realpath(folder_paths.get_output_directory())
-        prefix = re.sub(r"[^A-Za-z0-9_\-]", "_", os.path.basename(str(filename_prefix))) or "AGSoft_H3_Segments"
-        stamp = time.strftime("%Y%m%d_%H%M%S")
-        final_path = os.path.realpath(os.path.join(out_dir, f"{prefix}_{stamp}.mp4"))
-        if not final_path.startswith(out_dir + os.sep):
-            raise ValueError("Output path escapes the output folder / путь вне output")
         audio_out = None
         wav_path = None
         if audio_in is not None and audio_vae is not None:
@@ -1451,23 +1504,24 @@ class AGSoftMinimaxH3LatentUpscalerSegments:
                 wav_path = os.path.join(run_dir, "audio.wav")
                 _run_coro_blocking(_encode_wav(audio_out["waveform"],
                                                audio_out["sample_rate"], wav_path))
-        _run_coro_blocking(_assemble(chunk_paths, wav_path, final_path))
+        # Финальная сборка — только в temp: в output ничего не создаётся.
+        # Final assembly lives only in temp: nothing is created in output.
+        preview_path = os.path.join(run_dir, "preview.mp4")
+        _run_coro_blocking(_assemble(chunk_paths, wav_path, preview_path))
         pbar.update(1)
-        if preview is None:
-            preview = torch.zeros((1, PLACEHOLDER_SIZE, PLACEHOLDER_SIZE, 3), dtype=torch.float32)
         if audio_out is None:
             sr = audio_vae.audio_sample_rate if hasattr(audio_vae, "audio_sample_rate") else None
             audio_out = {"waveform": torch.zeros((1, 1, 1), dtype=torch.float32),
                          "sample_rate": sr or DEFAULT_AUDIO_SAMPLE_RATE}
-        video_obj = VideoFromFile(final_path) if VideoFromFile is not None else None
+        video_obj = VideoFromFile(preview_path) if VideoFromFile is not None else None
         if done_frames != expected_frames:
             logger.warning("%s frame count mismatch: delivered %d, source %d "
                            "(доставлено %d, источник %d)",
                            LOG_PREFIX, done_frames, expected_frames, done_frames, expected_frames)
         _log(f"DONE: {done_frames}/{expected_frames} frames "
-             f"({done_frames / H3_FPS:.3f}s / {expected_frames / H3_FPS:.3f}s) -> {final_path} | "
+             f"({done_frames / H3_FPS:.3f}s / {expected_frames / H3_FPS:.3f}s) -> {preview_path} | "
              f"total {time.time() - t_start:.2f}s")
-        return (video_obj, final_path, preview, audio_out, latent_out)
+        return (latent_out, audio_out, video_obj, preview_path)
 
 
 NODE_CLASS_MAPPINGS = {
