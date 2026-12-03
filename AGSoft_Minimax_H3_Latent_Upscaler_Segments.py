@@ -88,7 +88,7 @@ Four outputs: latent, audio, video, filepath
 Early input guard: the Bx32xDxT audio signature and an empty placeholder are
 rejected with a clear message instead of a shape dump
 Автор / Author: AGSoft
-Дата / Date: 02.12.2026
+Дата / Date: 03.12.2026
 ==============================================================================
 """
 import os
@@ -122,7 +122,7 @@ except Exception:
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
-# print("[AGSoft Minimax H3 Latent Upscaler Segments] v12.05 loaded (VAE round-trip of carried head, temp-only outputs)")
+# print("[AGSoft Minimax H3 Latent Upscaler Segments] v12.06 loaded (VAE round-trip of carried head, temp-only outputs, single-device AV pack)")
 
 # ------------------------------------------------------------------------------
 # Константы / Constants
@@ -449,6 +449,12 @@ def _stitch_latent(run_dir: str, plans: list, ov_lat: int, t_total: int, audio_i
     del parts
     if int(full.shape[2]) != t_total:
         logger.warning("%s stitched T=%d, source T=%d", LOG_PREFIX, int(full.shape[2]), t_total)
+    # Аудио-член входного пака мог остаться на GPU: выходной пак обязан быть
+    # однородным по устройству, иначе downstream упадёт на той же паковке.
+    # The input audio member may still sit on GPU: the output pack must be
+    # device-uniform, otherwise downstream crashes on the same packing.
+    if audio_in is not None:
+        audio_in = audio_in.to(full.device)
     return {"samples": _wrap_nested(full, audio_in) if audio_in is not None else full}
 
 
@@ -1309,6 +1315,11 @@ class AGSoftMinimaxH3LatentUpscalerSegments:
             lat = {"samples": sample_video, "noise_mask": mask}
             return self._run_refine(model, lat, pos_seg, negative, seed_i, steps, cfg,
                                     sampler_name, scheduler, denoise, sigmas, mask)
+        # Члены AV-пака обязаны лежать на одном устройстве: ядро пакует их
+        # torch.cat до любого переноса на GPU, pack_latents устройства не меняет.
+        # AV pack members must share one device: the core packs them with
+        # torch.cat before any move to GPU; pack_latents never moves devices.
+        audio_slice = audio_slice.to(sample_video.device)
         av = _wrap_nested(sample_video, audio_slice)
         nested_mask = _wrap_nested(mask, _audio_hold_mask(audio_slice))
         lat = {"samples": av, "noise_mask": nested_mask}
