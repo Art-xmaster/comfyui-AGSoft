@@ -1,6 +1,6 @@
 # === ГЛОБАЛЬНОЕ ПРАВИЛО ===
-# Все текстовые файлы — авто-определение, Windows-переносы
-* text=auto eol=crlf
+# Все текстовые файлы — авто-определение,  Unix-переносы (LF), как их сохраняет веб-интерфейс GitHub
+* text=auto eol=lf
 
 # Сам файл атрибутов: без конвертации переносов.
 # Разрывает self-reference: git не конвертирует файл,
@@ -8,20 +8,20 @@
 .gitattributes -text
 
 # === КОД И СТИЛИ ===
-*.py   text eol=crlf
-*.js   text eol=crlf
-*.ts   text eol=crlf
-*.html text eol=crlf
-*.css  text eol=crlf
+*.py   text eol=lf
+*.js   text eol=lf
+*.ts   text eol=lf
+*.html text eol=lf
+*.css  text eol=lf
 
 # === КОНФИГИ, ДАННЫЕ, ДОКУМЕНТАЦИЯ ===
-*.json text eol=crlf
-*.toml text eol=crlf
-*.yaml text eol=crlf
-*.yml  text eol=crlf
-*.md   text eol=crlf
-*.txt  text eol=crlf
-*.csv  text eol=crlf
+*.json text eol=lf
+*.toml text eol=lf
+*.yaml text eol=lf
+*.yml  text eol=lf
+*.md   text eol=lf
+*.txt  text eol=lf
+*.csv  text eol=lf
 
 # === ИСКЛЮЧЕНИЯ ===
 # CRLF ломает shell-скрипты
@@ -29,7 +29,7 @@
 # bat работает только с CRLF
 *.bat  text eol=crlf
 # SVG — это текст, не binary
-*.svg  text eol=crlf
+*.svg  text eol=lf
 
 # === БИНАРНИКИ (Гит не трогает, не диффит) ===
 *.png    binary
