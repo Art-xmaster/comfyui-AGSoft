@@ -3,7 +3,7 @@
 AGSoft_Video_Save.py
 ==============================================================================
 Нода: 🎬AGSoft Video Save
-Версия / Version: v3.05
+Версия / Version: v12.06
 Описание / Description:
 Сохраняет видео из последовательности кадров ИЛИ конвертирует существующее
 видео/файл. Сохраняет ТОЛЬКО включённое — любые комбинации, без лишних
@@ -69,65 +69,88 @@ inside the node and serialized into the workflow.
    MOV, GIF, WebP + video/copy-mp4 (stream copy); the combo list is built
    dynamically from available ffmpeg encoders.
 ⚡ Путь сохранения: output (или temp при save_output=False) + subfolder +
-   filename_prefix_<метка времени>; подпапки санациируются.
+   filename_prefix_<метка времени>; подпапки и префиксы санациируются,
+   целевой каталог проверяется на выход за пределы базовой папки.
    Save path: output (or temp when save_output=False) + subfolder +
-   filename_prefix_<timestamp>; subfolders are sanitized.
+   filename_prefix_<timestamp>; subfolders and prefixes are sanitized and
+   the target directory is checked for escaping the base folder.
 ⚡ Серверные эндпоинты (асинхронные, валидируемые): /agsoft/stream_path
    (отдача файла с Range), /agsoft/preview_path (живой транскод для no-op),
    /agsoft/embed_workflow, /agsoft/extract_workflow, /agsoft/video_save_now
-   (кнопки сохранения без перекодирования).
+   (кнопки сохранения без перекодирования). Мутирующие роуты отвечают
+   только локальному вызову.
    Server endpoints (async, validated): /agsoft/stream_path (file serving
    with Range), /agsoft/preview_path (live transcode for no-op),
    /agsoft/embed_workflow, /agsoft/extract_workflow, /agsoft/video_save_now
-   (save buttons without re-encoding).
-⚡ Переменные окружения: AGSOFT_FFMPEG_TIMEOUT, AGSOFT_FFPROBE_TIMEOUT,
-   AGSOFT_DROP_MAX_MB, AGSOFT_PREVIEW_MAX,
-   AGSOFT_MAX_TENSOR_FRAMES (лимит кадров выхода video_frames).
-   Env vars: the same AGSOFT_* knobs (timeouts, drop limit, preview slots,
-   video_frames frame cap).
+   (save buttons without re-encoding). Mutating routes serve local callers
+   only.
+⚡ Все процессы ffmpeg — асинхронное ядро с гарантированным завершением
+   (kill + wait) и таймаутами; лимиты (таймауты, размер drop, слоты
+   превью, кадры и бюджет памяти декода) — константы модуля.
+   Every ffmpeg process runs on the async core with guaranteed teardown
+   (kill + wait) and timeouts; limits (timeouts, drop size, preview slots,
+   decode frame cap and memory budget) are module constants.
+⚡ Полная совместимость: имена/порядок виджетов, входы, выходы, значения по
+   умолчанию, ключи сериализации превью и состояние спойлера не менялись —
+   старые воркфлоу открываются как раньше.
+   Full compatibility: widget names/order, inputs, outputs, defaults,
+   preview serialization keys and spoiler state are unchanged — old
+   workflows open exactly as before.
 
 Автор / Author: AGSoft
-Дата / Date: 22.09.2026
+Дата / Date: 06.12.2026
 ==============================================================================
 """
 import os
-from os import environ as _ENV
 import re
 import json
 import time
 import zlib
+import wave
 import struct
+import shutil
+import asyncio
 import logging
 import tempfile
-import subprocess
-# Bare-name imports: plain stdlib calls, readable code, no dynamic lookup.
-from subprocess import run as _sp_run, Popen as _sp_popen
-import shutil
-import wave
-import asyncio
+import threading
 import mimetypes
-import folder_paths
+from typing import Any, Optional, Union
+
 import numpy as np
 import torch
 from PIL import Image
 from aiohttp import web
+
+import folder_paths
 from server import PromptServer
 
-def _find_ffmpeg():
+print("[AGSoft Video Save] v12.06 loaded (async ffmpeg core, local-only save routes, capped decode)")
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
+
+
+def _find_ffmpeg() -> str:
     """
-    Ищем ffmpeg: сначала imageio_ffmpeg, затем PATH.
+    Finds ffmpeg: imageio_ffmpeg first, then PATH.
+    ---
+    Ищет ffmpeg: сначала imageio_ffmpeg, затем PATH.
     """
     try:
         import imageio_ffmpeg
         return imageio_ffmpeg.get_ffmpeg_exe()
-    except Exception:
-        pass
+    except Exception as e:
+        logger.warning(f"[AGSoft Video Save] imageio_ffmpeg unavailable: {e}")
     return shutil.which("ffmpeg") or "ffmpeg"
+
 
 FFMPEG_PATH = _find_ffmpeg()
 
-def _ffmpeg_available():
+
+def _ffmpeg_available() -> bool:
     """
+    True when ffmpeg is really usable.
+    ---
     True, если ffmpeg реально доступен.
     """
     p = FFMPEG_PATH or ""
@@ -137,35 +160,41 @@ def _ffmpeg_available():
         return os.path.isfile(p)
     return shutil.which(p) is not None
 
+
 try:
     from comfy_api.input_impl import VideoFromFile
     from comfy.comfy_types import IO
-    HAS_NEW_API = True
 except ImportError:
     VideoFromFile = None
+
     class IO:
         VIDEO = "VIDEO"
-    HAS_NEW_API = False
-logging.basicConfig(level=logging.INFO)
-logger = logging.getLogger(__name__)
-# print("[AGSoft Video Save] v3.06 loaded (realpath containment for all path routes and video_path widget, bare-import aliases, honest comments)")
-#------------------------------------------------------------------------------
-# Настройки безопасности / таймаутов / лимитов
-#------------------------------------------------------------------------------
-MAX_FFMPEG_TIMEOUT = int(_ENV.get("AGSOFT_FFMPEG_TIMEOUT", "900"))
-PROBE_TIMEOUT = int(_ENV.get("AGSOFT_FFPROBE_TIMEOUT", "15"))
-# Максимальный размер файла для drag&drop restore, MB
-DROP_MAX_BYTES = int(_ENV.get("AGSOFT_DROP_MAX_MB", "2048")) * 1024 * 1024
+        AUDIO = "AUDIO"
+
+
+# ------------------------------------------------------------------------------
+# Единые лимиты модуля: предсказуемое поведение без внешних настроек.
+# Single module limits: predictable behavior without external settings.
+# ------------------------------------------------------------------------------
+MAX_FFMPEG_TIMEOUT = 900
+PROBE_TIMEOUT = 15
+# Максимальный размер файла для drag&drop restore (байты).
+# Maximum file size for drag&drop restore (bytes).
+DROP_MAX_BYTES = 2048 * 1024 * 1024
 # Чтение/превью разрешено ТОЛЬКО из input/output/temp (containment + realpath).
 # Reading/preview allowed ONLY from input/output/temp (containment + realpath).
 _PREVIEW_ACTIVE = 0
-_PREVIEW_MAX = int(_ENV.get("AGSOFT_PREVIEW_MAX", "2"))
+_PREVIEW_MAX = 2
 # Лимит кадров для выхода video_frames при декодировании файла (0 = без лимита).
 # Frame cap for the video_frames output when decoding a file (0 = unlimited).
-MAX_TENSOR_FRAMES = int(_ENV.get("AGSOFT_MAX_TENSOR_FRAMES", "1200"))
+MAX_TENSOR_FRAMES = 1200
+# Бюджет памяти float32-тензора: защита от переполнения RAM на больших видео.
+# Memory budget of the float32 tensor: guards RAM on large videos.
+MAX_TENSOR_BYTES = 2 * 1024 * 1024 * 1024
 
 # ------------------------------------------------------------------------------
-# Пресеты форматов/кодеков
+# Пресеты форматов/кодеков.
+# Format/codec presets.
 # ------------------------------------------------------------------------------
 FORMAT_PRESETS = {
     "video/h264-mp4": {
@@ -240,6 +269,8 @@ FORMAT_PRESETS = {
     },
     # Быстрый режим без перекодирования видеопотока.
     # Аудио при необходимости перекодируется в AAC для совместимости с MP4.
+    # Fast mode without re-encoding the video stream.
+    # Audio is re-encoded to AAC when needed for MP4 compatibility.
     "video/copy-mp4": {
         "ext": "mp4",
         "vcodec": "copy",
@@ -250,10 +281,122 @@ FORMAT_PRESETS = {
 }
 META_EXTS = {"mp4", "mkv", "mov", "webm"}
 _ENCODERS_CACHE = None
+_VIDEO_INFO_CACHE = {}
+
+
+async def _stop_proc(proc) -> None:
+    """
+    Guaranteed teardown: kill, then immediately wait for the exit.
+    ---
+    Гарантированное завершение: kill и сразу ожидание выхода процесса.
+    """
+    if proc is None:
+        return
+    try:
+        proc.kill()
+    except (ProcessLookupError, OSError):
+        pass
+    try:
+        await proc.wait()
+    except Exception as e:
+        logger.warning(f"[AGSoft Video Save] process wait failed: {e}")
+
+
+def _run_coro_blocking(coro):
+    """
+    Completes a coroutine in a private loop. On Windows child processes
+    require the proactor loop, so it is created explicitly there.
+    ---
+    Завершает корутину в собственном цикле. На Windows дочерним процессам
+    нужен proactor-цикл, поэтому там он создаётся явно.
+    """
+    if os.name != "nt":
+        return asyncio.run(coro)
+    loop = asyncio.ProactorEventLoop()
+    try:
+        asyncio.set_event_loop(loop)
+        return loop.run_until_complete(coro)
+    finally:
+        asyncio.set_event_loop(None)
+        loop.close()
+
+
+def _run_coro_sync(coro):
+    """
+    Runs async code from synchronous helpers. A thread that already owns a
+    running loop (HTTP handler) gets a private worker thread instead.
+    ---
+    Запускает async-код из синхронных хелперов. Поток с уже активным циклом
+    (HTTP-хендлер) получает отдельный рабочий поток со своим циклом.
+    """
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return _run_coro_blocking(coro)
+    box = {}
+
+    def _worker():
+        try:
+            box["value"] = _run_coro_blocking(coro)
+        except Exception as e:
+            box["error"] = e
+
+    th = threading.Thread(target=_worker, daemon=True)
+    th.start()
+    th.join()
+    if "error" in box:
+        raise box["error"]
+    return box.get("value")
+
+
+async def _ffmpeg_capture_async(cmd, timeout):
+    """
+    Runs ffmpeg and returns (returncode, stdout text, stderr text).
+    ---
+    Запускает ffmpeg и возвращает (код возврата, stdout, stderr) текстом.
+    """
+    proc = None
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            out_b, err_b = await asyncio.wait_for(proc.communicate(), timeout)
+        except asyncio.TimeoutError:
+            raise RuntimeError(f"ffmpeg timeout after {timeout}s")
+        return (
+            proc.returncode,
+            (out_b or b"").decode("utf-8", "ignore"),
+            (err_b or b"").decode("utf-8", "ignore"),
+        )
+    finally:
+        await _stop_proc(proc)
+
+
+def _run_ffmpeg(cmd, timeout=None) -> None:
+    """
+    Synchronous ffmpeg run with -nostdin and a hard timeout.
+    ---
+    Синхронный запуск ffmpeg с -nostdin и жёстким таймаутом.
+    """
+    if timeout is None:
+        timeout = MAX_FFMPEG_TIMEOUT
+    cmd = list(cmd)
+    if cmd and cmd[0] == FFMPEG_PATH:
+        cmd = [FFMPEG_PATH, "-nostdin"] + cmd[1:]
+    rc, _out, err = _run_coro_sync(_ffmpeg_capture_async(cmd, timeout))
+    if rc != 0:
+        raise RuntimeError(f"ffmpeg failed: {err[-800:]}")
+
 
 def _get_encoders():
     """
-    Множество доступных видеоэнкодеров ffmpeg.
+    Set of available ffmpeg video encoders (cached once per process).
+    ---
+    Множество доступных видеоэнкодеров ffmpeg (кэш на весь процесс).
     """
     global _ENCODERS_CACHE
     if _ENCODERS_CACHE is not None:
@@ -263,26 +406,25 @@ def _get_encoders():
         return _ENCODERS_CACHE
     enc = set()
     try:
-        proc = _sp_run(
-            [FFMPEG_PATH, "-nostdin", "-hide_banner", "-encoders"],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            text=True,
-            encoding="utf-8",
-            errors="ignore",
-            timeout=10,
+        rc, out, _err = _run_coro_sync(
+            _ffmpeg_capture_async(
+                [FFMPEG_PATH, "-nostdin", "-hide_banner", "-encoders"], 10
+            )
         )
-        for m in re.finditer(r"^\s*V[\w.]{5}\s+([\w-]+)", proc.stdout or "", re.M):
-            enc.add(m.group(1))
+        if rc == 0:
+            for m in re.finditer(r"^\s*V[\w.]{5}\s+([\w-]+)", out, re.M):
+                enc.add(m.group(1))
     except Exception as e:
         logger.warning(f"[AGSoft Video Save] encoder probe failed: {e}")
     _ENCODERS_CACHE = enc
     return enc
 
+
 def _available_formats():
     """
-    Список форматов для combo.
+    Combo list built from the encoders actually present in ffmpeg.
+    ---
+    Список форматов для combo по реально доступным энкодерам.
     """
     enc = _get_encoders()
     all_keys = list(FORMAT_PRESETS.keys())
@@ -298,30 +440,64 @@ def _available_formats():
         avail.append("video/copy-mp4")
     return avail or all_keys
 
+
 def _unwrap_workflow(obj):
     """
+    Unwraps {"workflow": <graph>} into the pure graph.
+    ---
     Разворачивает обёртку {"workflow": <graph>} в чистый граф.
     """
     if isinstance(obj, dict) and "workflow" in obj and "nodes" not in obj:
         return obj["workflow"]
     return obj
 
-def _norm_subfolder(s):
+
+def _norm_subfolder(s) -> str:
     """
-    Санация подпапки.
+    Sanitizes a nested subfolder: no '..', no drive roots, no NUL.
+    ---
+    Санация вложенной подпапки: без '..', без корней дисков, без NUL.
     """
     if not s:
         return ""
     parts = []
     for p in str(s).replace("\\", "/").split("/"):
         p = p.strip()
-        if p and p not in (".", ".."):
-            parts.append(p)
+        if not p or p in (".", "..") or ":" in p or "\x00" in p:
+            continue
+        parts.append(p)
     return "/".join(parts)
+
+
+def _safe_prefix(name) -> str:
+    """
+    Filename prefix without directories: basename, no '..', no NUL.
+    ---
+    Префикс имени файла без каталогов: basename, без '..' и NUL.
+    """
+    base = os.path.basename(str(name or "").replace("\\", "/"))
+    base = base.replace("..", "").replace("\x00", "").strip()
+    return base or "AGSoft_Video"
+
+
+def _contained_in(path, base) -> bool:
+    """
+    Realpath containment check inside a base directory.
+    ---
+    Проверка вхождения пути в базовую папку через realpath.
+    """
+    try:
+        rb = os.path.realpath(base)
+        return os.path.commonpath([os.path.realpath(path), rb]) == rb
+    except Exception:
+        return False
+
 
 def _vcodec_args(f, crf, preset="veryfast"):
     """
-    Аргументы видеокодера.
+    Video encoder arguments per codec family.
+    ---
+    Аргументы видеокодера для каждого семейства кодеков.
     """
     v = f.get("vcodec")
     if v == "copy":
@@ -348,9 +524,12 @@ def _vcodec_args(f, crf, preset="veryfast"):
         args += ["-rc", "vbr", "-cq", str(crf), "-preset", nvenc_preset_map.get(preset, "p4")]
     return args
 
+
 def _audio_args(f):
     """
-    Аргументы аудиокодера.
+    Audio encoder arguments (None when the container holds no audio).
+    ---
+    Аргументы аудиокодера (None, если контейнер не держит звук).
     """
     a = f.get("acodec")
     if a is None:
@@ -359,27 +538,36 @@ def _audio_args(f):
         return ["-c:a", a]
     return ["-c:a", a, "-b:a", "192k"]
 
+
 def _movflags_args(f):
     """
-    faststart для MP4/MOV.
+    faststart for MP4/MOV so browsers can start playback instantly.
+    ---
+    faststart для MP4/MOV, чтобы браузер начинал playback сразу.
     """
     if f.get("ext") in ("mp4", "mov"):
         return ["-movflags", "+faststart"]
     return []
 
-def _extract_video_path(video_obj):
+
+def _extract_video_path(video_obj) -> str:
     """
-    Извлекает путь из VIDEO-объекта.
+    Extracts a file path from a VIDEO object via a fallback chain.
+    ---
+    Извлекает путь к файлу из VIDEO-объекта через цепочку fallback.
     """
     if video_obj is None:
         return ""
     try:
         if VideoFromFile is not None and isinstance(video_obj, VideoFromFile):
-            path = video_obj._VideoFromFile__file if hasattr(video_obj, "_VideoFromFile__file") else None
+            path = (
+                video_obj._VideoFromFile__file
+                if hasattr(video_obj, "_VideoFromFile__file") else None
+            )
             if path and isinstance(path, str) and os.path.exists(path):
                 return os.path.abspath(path)
-    except Exception:
-        pass
+    except Exception as e:
+        logger.debug(f"[AGSoft Video Save] direct VIDEO path read failed: {e}")
     path_attrs = [
         "path",
         "_path",
@@ -403,47 +591,23 @@ def _extract_video_path(video_obj):
             path = video_obj.get_path()
             if isinstance(path, str) and os.path.exists(path):
                 return os.path.abspath(path)
-    except Exception:
-        pass
+    except Exception as e:
+        logger.debug(f"[AGSoft Video Save] get_path fallback failed: {e}")
     try:
         if hasattr(video_obj, "get_stream_source") and callable(video_obj.get_stream_source):
             source = video_obj.get_stream_source()
             if isinstance(source, str) and os.path.exists(source):
                 return os.path.abspath(source)
-    except Exception:
-        pass
+    except Exception as e:
+        logger.debug(f"[AGSoft Video Save] stream source fallback failed: {e}")
     return ""
 
-def _run_ffmpeg(cmd, timeout=None):
-    """
-    Запуск ffmpeg с таймаутом, -nostdin и без наследования stdin.
-    """
-    if timeout is None:
-        timeout = MAX_FFMPEG_TIMEOUT
-    cmd = list(cmd)
-    if cmd and cmd[0] == FFMPEG_PATH:
-        cmd = [FFMPEG_PATH, "-nostdin"] + cmd[1:]
-    try:
-        proc = _sp_run(
-            cmd,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="ignore",
-            timeout=timeout,
-        )
-    except subprocess.TimeoutExpired:
-        raise RuntimeError(f"ffmpeg timeout after {timeout}s")
-    if proc.returncode != 0:
-        raise RuntimeError(f"ffmpeg failed: {proc.stderr[-800:]}")
-
-_VIDEO_INFO_CACHE = {}
 
 def _get_video_info(path):
     """
-    Быстрый probe видео через ffmpeg -i.
+    Fast probe via ffmpeg -i, cached by (path, mtime, size).
+    ---
+    Быстрый probe через ffmpeg -i, кэш по (путь, mtime, размер).
     """
     try:
         key = (path, os.path.getmtime(path), os.path.getsize(path))
@@ -460,62 +624,57 @@ def _get_video_info(path):
         "has_audio": False,
         "audio_codec": "",
     }
-    if not _ffmpeg_available():
-        _VIDEO_INFO_CACHE[key] = info
-        return info
-    try:
-        proc = _sp_run(
-            [FFMPEG_PATH, "-nostdin", "-hide_banner", "-i", path],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="ignore",
-            timeout=PROBE_TIMEOUT,
-        )
-        err = proc.stderr or ""
-        m = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", err)
-        if m:
-            info["duration"] = (
-                int(m.group(1)) * 3600 +
-                int(m.group(2)) * 60 +
-                float(m.group(3))
+    if _ffmpeg_available():
+        try:
+            _rc, _out, err = _run_coro_sync(
+                _ffmpeg_capture_async(
+                    [FFMPEG_PATH, "-nostdin", "-hide_banner", "-i", path],
+                    PROBE_TIMEOUT,
+                )
             )
-        video_line = None
-        for lm in re.finditer(r"Stream\s*#\d+:\d+[^\n]*Video:[^\n]*", err):
-            if re.search(r"\d{2,5}x\d{2,5}", lm.group(0)):
-                video_line = lm.group(0)
-                break
-        if video_line is None:
-            lm = re.search(r"Stream\s*#\d+:\d+[^\n]*Video:[^\n]*", err)
-            if lm:
-                video_line = lm.group(0)
-        if video_line:
-            cm = re.search(r"Video:\s*([^,\n]+)", video_line)
-            if cm:
-                info["codec"] = cm.group(1).strip()
-            gm = re.search(r"(\d{2,5})x(\d{2,5})", video_line)
-            if gm:
-                info["width"] = int(gm.group(1))
-                info["height"] = int(gm.group(2))
-        am = re.search(r"Stream\s*#\d+:\d+[^\n]*Audio:\s*([^,\n]+)", err)
-        if am:
-            info["has_audio"] = True
-            info["audio_codec"] = am.group(1).strip()
-    except Exception as e:
-        logger.warning(f"[AGSoft Video Save] metadata probe failed: {e}")
+            m = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", err)
+            if m:
+                info["duration"] = (
+                    int(m.group(1)) * 3600 +
+                    int(m.group(2)) * 60 +
+                    float(m.group(3))
+                )
+            video_line = None
+            for lm in re.finditer(r"Stream\s*#\d+:\d+[^\n]*Video:[^\n]*", err):
+                if re.search(r"\d{2,5}x\d{2,5}", lm.group(0)):
+                    video_line = lm.group(0)
+                    break
+            if video_line is None:
+                lm = re.search(r"Stream\s*#\d+:\d+[^\n]*Video:[^\n]*", err)
+                if lm:
+                    video_line = lm.group(0)
+            if video_line:
+                cm = re.search(r"Video:\s*([^,\n]+)", video_line)
+                if cm:
+                    info["codec"] = cm.group(1).strip()
+                gm = re.search(r"(\d{2,5})x(\d{2,5})", video_line)
+                if gm:
+                    info["width"] = int(gm.group(1))
+                    info["height"] = int(gm.group(2))
+            am = re.search(r"Stream\s*#\d+:\d+[^\n]*Audio:\s*([^,\n]+)", err)
+            if am:
+                info["has_audio"] = True
+                info["audio_codec"] = am.group(1).strip()
+        except Exception as e:
+            logger.warning(f"[AGSoft Video Save] metadata probe failed: {e}")
     if len(_VIDEO_INFO_CACHE) > 128:
         _VIDEO_INFO_CACHE.clear()
     _VIDEO_INFO_CACHE[key] = info
     return info
 
+
 def _probe_preview_info(path):
     """
-    Мета-данные для строки информации под превью: реальное разрешение,
-    длительность, кодек, звук, размер файла.
     Info for the footer line under the preview: real resolution, duration,
     codec, audio, file size.
+    ---
+    Мета-данные для строки информации под превью: реальное разрешение,
+    длительность, кодек, звук, размер файла.
     """
     info = {
         "width": 0,
@@ -530,26 +689,72 @@ def _probe_preview_info(path):
         return info
     try:
         info["size_bytes"] = os.path.getsize(path)
-    except Exception:
-        pass
+    except Exception as e:
+        logger.debug(f"[AGSoft Video Save] size read failed: {e}")
     ext = os.path.splitext(path)[1].lstrip(".").lower()
     if ext in ("png", "gif", "webp", "jpg", "jpeg", "bmp"):
         try:
             with Image.open(path) as im:
                 info["width"], info["height"] = im.size
             info["codec"] = ext
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning(f"[AGSoft Video Save] image probe failed: {e}")
         return info
     info.update(_get_video_info(path))
     return info
 
+
+async def _decode_frames_async(path, w, h, max_frames):
+    """
+    Reads rawvideo frames from the ffmpeg pipe, frame by frame.
+    ---
+    Читает rawvideo-кадры из pipe ffmpeg по одному кадру.
+    """
+    cmd = [
+        FFMPEG_PATH, "-y", "-hide_banner", "-loglevel", "error",
+        "-i", path,
+        "-map", "0:v:0",
+        "-pix_fmt", "rgb24",
+        "-f", "rawvideo",
+        "-",
+    ]
+    proc = None
+    frames = []
+    step = w * h * 3
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        while max_frames <= 0 or len(frames) < max_frames:
+            try:
+                buf = await asyncio.wait_for(
+                    proc.stdout.readexactly(step), MAX_FFMPEG_TIMEOUT
+                )
+            except asyncio.IncompleteReadError:
+                break
+            except asyncio.TimeoutError:
+                logger.warning("[AGSoft Video Save] frame decode timed out.")
+                break
+            except (OSError, ValueError):
+                break
+            frames.append(np.frombuffer(buf, dtype=np.uint8).reshape(h, w, 3))
+    finally:
+        await _stop_proc(proc)
+    return frames
+
+
 def _video_to_tensor(path, max_frames=None):
     """
-    Декодирует видеофайл в IMAGE-тензор [N,H,W,3] (rgb24 pipe).
-    Только ДЕКОДИРОВАНИЕ — энкодеры не запускаются.
     Decodes a video file into an IMAGE tensor [N,H,W,3] (rgb24 pipe).
-    DECODE only — no encoders are started.
+    DECODE only — no encoders are started. The frame count is clamped by
+    both the frame cap and the float32 memory budget.
+    ---
+    Декодирует видеофайл в IMAGE-тензор [N,H,W,3] (rgb24 pipe).
+    Только ДЕКОДИРОВАНИЕ — энкодеры не запускаются. Число кадров ограничено
+    и лимитом кадров, и бюджетом памяти float32.
     """
     if max_frames is None:
         max_frames = MAX_TENSOR_FRAMES
@@ -560,56 +765,40 @@ def _video_to_tensor(path, max_frames=None):
     h = int(info.get("height", 0) or 0)
     if not w or not h:
         return None
-    cmd = [
-        FFMPEG_PATH, "-y", "-hide_banner", "-loglevel", "error",
-        "-i", path,
-        "-map", "0:v:0",
-        "-pix_fmt", "rgb24",
-        "-f", "rawvideo",
-        "-",
-    ]
-    proc = _sp_popen(
-        cmd,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-    )
-    step = w * h * 3
-    frames = []
+    budget_frames = max(1, MAX_TENSOR_BYTES // (w * h * 3 * 4))
+    if max_frames <= 0:
+        max_frames = budget_frames
+    elif max_frames > budget_frames:
+        logger.warning(
+            f"[AGSoft Video Save] video_frames limited to {budget_frames} frames "
+            f"by the {MAX_TENSOR_BYTES // (1024 * 1024)} MiB memory budget."
+        )
+        max_frames = budget_frames
     try:
-        while max_frames <= 0 or len(frames) < max_frames:
-            buf = proc.stdout.read(step)
-            if not buf or len(buf) < step:
-                break
-            frames.append(np.frombuffer(buf, dtype=np.uint8).reshape(h, w, 3))
-    except (OSError, ValueError):
-        pass
-    finally:
-        if proc.poll() is None:
-            try:
-                proc.kill()
-            except Exception:
-                pass
-            try:
-                proc.wait()
-            except Exception:
-                pass
+        frames = _run_coro_sync(_decode_frames_async(path, w, h, max_frames))
+    except Exception as e:
+        logger.warning(f"[AGSoft Video Save] frame decode failed: {e}")
+        return None
     if not frames:
         return None
-    if max_frames > 0 and len(frames) >= max_frames:
-        logger.warning(
-            f"[AGSoft Video Save] video_frames capped at {max_frames} frames."
-        )
-    arr = np.stack(frames).astype(np.float32) / 255.0
-    return torch.from_numpy(arr)
+    if len(frames) >= max_frames:
+        logger.warning(f"[AGSoft Video Save] video_frames capped at {max_frames} frames.")
+    arr = np.stack(frames)
+    frames.clear()
+    tensor = torch.from_numpy(arr).to(torch.float32)
+    del arr
+    tensor.div_(255.0)
+    return tensor
+
 
 def _result_video_tensor(images, from_images, preview, result_path):
     """
-    Тензор готового видео: если видео собрано из входных кадров — отдаём их
-    без декодинга; иначе декодируем готовый/временный файл превью.
     Tensor of the finished video: if the video was built from the input
     frames — return them without decoding; otherwise decode the saved/temp
     preview file.
+    ---
+    Тензор готового видео: если видео собрано из входных кадров — отдаём их
+    без декодинга; иначе декодируем готовый/временный файл превью.
     """
     if from_images and images is not None:
         return images
@@ -626,14 +815,16 @@ def _result_video_tensor(images, from_images, preview, result_path):
         return images
     return torch.zeros((1, 8, 8, 3), dtype=torch.float32)
 
+
 def _video_object_from_file(path):
     """
-    VIDEO-объект из готового/временного файла: несёт кадры, звуковую
-    дорожку и fps БЕЗ перекодирования (прямая ссылка на файл).
-    None, если файла нет или новый API недоступен.
     VIDEO object from the finished/temp file: carries frames, audio track
     and fps WITHOUT re-encoding (direct reference to the file).
     None if there is no file or the new API is unavailable.
+    ---
+    VIDEO-объект из готового/временного файла: несёт кадры, звуковую
+    дорожку и fps БЕЗ перекодирования (прямая ссылка на файл).
+    None, если файла нет или новый API недоступен.
     """
     if VideoFromFile is None or not path or not os.path.isfile(path):
         return None
@@ -646,7 +837,13 @@ def _video_object_from_file(path):
         logger.warning(f"[AGSoft Video Save] VIDEO object failed for {path}: {e}")
         return None
 
+
 def _base_read_dirs():
+    """
+    Official ComfyUI directories allowed for reading/preview.
+    ---
+    Официальные папки ComfyUI, разрешённые для чтения/превью.
+    """
     dirs = []
     for fn in (
         folder_paths.get_input_directory,
@@ -657,46 +854,45 @@ def _base_read_dirs():
             d = fn()
             if d:
                 dirs.append(os.path.realpath(d))
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug(f"[AGSoft Video Save] base dir unavailable: {e}")
     return dirs
 
-def _read_path_allowed(path):
+
+def _read_path_allowed(path) -> bool:
     """
-    Проверка пути для чтения/превью.
-    Разрешены ТОЛЬКО официальные папки ComfyUI (output, input, temp).
-    Path check for read/preview: ONLY official ComfyUI dirs (output, input, temp).
+    Path check for read/preview: ONLY official ComfyUI dirs.
+    ---
+    Проверка пути для чтения/превью: ТОЛЬКО официальные папки ComfyUI.
     """
     p = os.path.realpath(path)
     for base in _base_read_dirs():
-        try:
-            if os.path.commonpath([p, base]) == base:
-                return True
-        except Exception:
-            continue
+        if _contained_in(p, base):
+            return True
     return False
 
-def _path_allowed(path):
+
+def _path_allowed(path) -> bool:
     """
-    Разрешаем вшивку метаданных только в output/temp.
     Metadata embedding allowed only into output/temp.
+    ---
+    Разрешаем вшивку метаданных только в output/temp.
     """
     p = os.path.realpath(path)
     for base in (
         folder_paths.get_output_directory(),
         folder_paths.get_temp_directory(),
     ):
-        try:
-            rb = os.path.realpath(base)
-            if os.path.commonpath([p, rb]) == rb:
-                return True
-        except Exception:
-            continue
+        if _contained_in(p, base):
+            return True
     return False
 
-def _cleanup_temp_previews(tmp_dir, max_age=3600):
+
+def _cleanup_temp_previews(tmp_dir, max_age=3600) -> None:
     """
-    Удаляет старые временные no-op превью.
+    Removes stale temporary no-op previews older than max_age.
+    ---
+    Удаляет старые временные no-op превью старше max_age.
     """
     try:
         now = time.time()
@@ -706,14 +902,17 @@ def _cleanup_temp_previews(tmp_dir, max_age=3600):
                 try:
                     if os.path.isfile(p) and now - os.path.getmtime(p) > max_age:
                         os.remove(p)
-                except Exception:
-                    pass
-    except Exception:
-        pass
+                except Exception as e:
+                    logger.debug(f"[AGSoft Video Save] temp preview cleanup: {e}")
+    except Exception as e:
+        logger.debug(f"[AGSoft Video Save] temp dir scan failed: {e}")
+
 
 async def _stream_file_range(request, path):
     """
-    Отдача файла с Range.
+    Manual Range-aware file serving (chunked read, no sendfile).
+    ---
+    Ручная отдача файла с Range (чанковое чтение, без sendfile).
     """
     if not os.path.isfile(path):
         return web.Response(status=404)
@@ -721,7 +920,8 @@ async def _stream_file_range(request, path):
         return web.Response(status=403)
     try:
         file_size = await asyncio.to_thread(os.path.getsize, path)
-    except Exception:
+    except Exception as e:
+        logger.warning(f"[AGSoft Video Save] size read failed: {e}")
         return web.Response(status=500)
     mime, _ = mimetypes.guess_type(path)
     if not mime:
@@ -773,25 +973,27 @@ async def _stream_file_range(request, path):
                 break
             await resp.write(chunk)
             remaining -= len(chunk)
-    except (ConnectionResetError, BrokenPipeError, asyncio.CancelledError, OSError):
-        pass
+    except (ConnectionResetError, BrokenPipeError, asyncio.CancelledError, OSError) as e:
+        logger.debug(f"[AGSoft Video Save] client stream ended: {e}")
     finally:
         if f is not None:
             try:
                 await asyncio.to_thread(f.close)
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug(f"[AGSoft Video Save] file close failed: {e}")
     try:
         await resp.write_eof()
-    except Exception:
-        pass
+    except Exception as e:
+        logger.debug(f"[AGSoft Video Save] write_eof skipped: {e}")
     return resp
+
 
 @PromptServer.instance.routes.get("/agsoft/stream_path")
 async def agsoft_stream_path(request):
     """
-    Отдача файла по абсолютному пути ТОЛЬКО из input/output/temp.
     File serving by absolute path, ONLY from input/output/temp.
+    ---
+    Отдача файла по абсолютному пути ТОЛЬКО из input/output/temp.
     """
     path = request.query.get("path", "")
     if not path:
@@ -801,24 +1003,13 @@ async def agsoft_stream_path(request):
         return web.Response(status=403)
     return await _stream_file_range(request, path)
 
-async def _stop_ffmpeg(proc):
-    """
-    Корректная остановка ffmpeg.
-    """
-    try:
-        if proc.returncode is None:
-            proc.kill()
-    except Exception:
-        pass
-    try:
-        await proc.wait()
-    except Exception:
-        pass
 
 @PromptServer.instance.routes.get("/agsoft/preview_path")
 async def agsoft_preview_path(request):
     """
-    Живой транскод файла для no-op превью.
+    Live transcode of a source file for the no-op preview.
+    ---
+    Живой транскод файла источника для no-op превью.
     """
     global _PREVIEW_ACTIVE
     path = request.query.get("path", "")
@@ -878,21 +1069,23 @@ async def agsoft_preview_path(request):
                 if not chunk:
                     break
                 await resp.write(chunk)
-        except (ConnectionResetError, BrokenPipeError, asyncio.CancelledError, OSError):
-            pass
+        except (ConnectionResetError, BrokenPipeError, asyncio.CancelledError, OSError) as e:
+            logger.debug(f"[AGSoft Video Save] preview client ended: {e}")
         try:
             await resp.write_eof()
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug(f"[AGSoft Video Save] preview write_eof skipped: {e}")
         return resp
     finally:
-        if proc is not None:
-            await _stop_ffmpeg(proc)
+        await _stop_proc(proc)
         _PREVIEW_ACTIVE -= 1
 
-def _convert_video_silent(src, out_file, fps, crf, f, preset):
+
+def _convert_video_silent(src, out_file, fps, crf, f, preset) -> None:
     """
-    Конвертация видео без звука.
+    Converts video without audio (stream copy when the codec allows it).
+    ---
+    Конвертация видео без звука (копирование потока, если кодек позволяет).
     """
     if f.get("vcodec") == "copy":
         cmd = [
@@ -918,8 +1111,11 @@ def _convert_video_silent(src, out_file, fps, crf, f, preset):
     cmd.append(out_file)
     _run_ffmpeg(cmd)
 
-def _convert_video_with_audio(src, audio_wav, out_file, fps, crf, f, preset):
+
+def _convert_video_with_audio(src, audio_wav, out_file, fps, crf, f, preset) -> None:
     """
+    Converts video + external audio in one pass.
+    ---
     Конвертация видео + внешний звук за один проход.
     """
     a = _audio_args(f) or ["-c:a", "aac", "-b:a", "192k"]
@@ -939,8 +1135,11 @@ def _convert_video_with_audio(src, audio_wav, out_file, fps, crf, f, preset):
     cmd.append(out_file)
     _run_ffmpeg(cmd)
 
-def _convert_video_with_src_audio(src, out_file, fps, crf, f, preset):
+
+def _convert_video_with_src_audio(src, out_file, fps, crf, f, preset) -> None:
     """
+    Converts video keeping the source's own audio track, one pass.
+    ---
     Конвертация видео со звуком исходника за один проход.
     """
     a = _audio_args(f) or ["-c:a", "aac", "-b:a", "192k"]
@@ -959,9 +1158,12 @@ def _convert_video_with_src_audio(src, out_file, fps, crf, f, preset):
     cmd.append(out_file)
     _run_ffmpeg(cmd)
 
-def _strip_audio_copy(src, out_file):
+
+def _strip_audio_copy(src, out_file) -> None:
     """
-    Быстро создаёт копию видео без звука.
+    Fast audio-less copy of the video stream.
+    ---
+    Быстрая копия видеопотока без звука.
     """
     _run_ffmpeg([
         FFMPEG_PATH, "-y", "-hide_banner", "-loglevel", "error",
@@ -972,9 +1174,12 @@ def _strip_audio_copy(src, out_file):
         out_file,
     ])
 
-def _remux_video_with_audio(src, audio_wav, out_file):
+
+def _remux_video_with_audio(src, audio_wav, out_file) -> None:
     """
-    Быстрый ремукс для no-op превью.
+    Fast remux (copy+AAC) for the no-op preview.
+    ---
+    Быстрый ремукс (copy+AAC) для no-op превью.
     """
     _run_ffmpeg([
         FFMPEG_PATH, "-y", "-hide_banner", "-loglevel", "error",
@@ -990,16 +1195,25 @@ def _remux_video_with_audio(src, audio_wav, out_file):
         out_file,
     ])
 
-def _frames_pipe_supported(f):
+
+def _frames_pipe_supported(f) -> bool:
+    """
+    rawvideo pipe works for every encoder except GIF/WebP/copy.
+    ---
+    rawvideo pipe работает для всех энкодеров кроме GIF/WebP/copy.
+    """
     return f.get("vcodec") not in ("gif", "libwebp", "copy")
 
-def _save_frames_video_png(frames, out_file, fps, crf, f, preset, audio_wav=None):
+
+def _save_frames_video_png(frames, out_file, fps, crf, f, preset, audio_wav=None) -> None:
     """
-    fallback для GIF/WebP через временные PNG.
+    Fallback for GIF/WebP through temporary PNG files.
+    ---
+    Fallback для GIF/WebP через временные PNG.
     """
     if not frames:
         raise ValueError("No frames to save")
-    tmp_dir = tempfile.mkdtemp(prefix="agsoft_video_save")
+    tmp_dir = tempfile.mkdtemp(prefix="agsoft_video_save_")
     try:
         for i, frame in enumerate(frames):
             frame.save(os.path.join(tmp_dir, f"frame_{i:06d}.png"), "PNG")
@@ -1021,8 +1235,45 @@ def _save_frames_video_png(frames, out_file, fps, crf, f, preset, audio_wav=None
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
-def _save_frames_video_pipe(frames, out_file, fps, crf, f, preset, audio_wav=None):
+
+async def _pipe_frames_async(cmd, frames, w, h, timeout):
     """
+    Feeds rawvideo frames into ffmpeg stdin and collects the exit status.
+    ---
+    Подаёт rawvideo-кадры в stdin ffmpeg и собирает статус завершения.
+    """
+    proc = None
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            for frame in frames:
+                if frame.size != (w, h):
+                    frame = frame.resize((w, h))
+                if frame.mode != "RGB":
+                    frame = frame.convert("RGB")
+                proc.stdin.write(frame.tobytes())
+                await proc.stdin.drain()
+            proc.stdin.close()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+        try:
+            _out, err = await asyncio.wait_for(proc.communicate(), timeout)
+        except asyncio.TimeoutError:
+            raise RuntimeError(f"ffmpeg timeout after {timeout}s")
+        return proc.returncode, (err or b"").decode("utf-8", "ignore")
+    finally:
+        await _stop_proc(proc)
+
+
+def _save_frames_video_pipe(frames, out_file, fps, crf, f, preset, audio_wav=None) -> None:
+    """
+    Fast frame saving through a rawvideo pipe, no temporary PNGs.
+    ---
     Быстрое сохранение кадров через rawvideo pipe без PNG.
     """
     if not frames:
@@ -1047,49 +1298,28 @@ def _save_frames_video_pipe(frames, out_file, fps, crf, f, preset, audio_wav=Non
         cmd += _audio_args(f) or ["-c:a", "aac", "-b:a", "192k"]
     cmd += _movflags_args(f)
     cmd.append(out_file)
-    proc = _sp_popen(
-        cmd,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
-    )
-    try:
-        try:
-            for frame in frames:
-                if frame.size != (w, h):
-                    frame = frame.resize((w, h))
-                if frame.mode != "RGB":
-                    frame = frame.convert("RGB")
-                proc.stdin.write(frame.tobytes())
-            proc.stdin.close()
-        except (BrokenPipeError, OSError):
-            pass
-        stderr_data = proc.communicate(timeout=MAX_FFMPEG_TIMEOUT)[1]
-        if proc.returncode != 0:
-            raise RuntimeError(f"ffmpeg failed: {stderr_data.decode('utf-8', 'ignore')[-800:]}")
-    finally:
-        if proc.poll() is None:
-            try:
-                proc.kill()
-            except Exception:
-                pass
-            try:
-                proc.wait()
-            except Exception:
-                pass
+    rc, err = _run_coro_sync(_pipe_frames_async(cmd, frames, w, h, MAX_FFMPEG_TIMEOUT))
+    if rc != 0:
+        raise RuntimeError(f"ffmpeg failed: {err[-800:]}")
 
-def _save_frames_video(frames, out_file, fps, crf, f, preset, audio_wav=None):
+
+def _save_frames_video(frames, out_file, fps, crf, f, preset, audio_wav=None) -> None:
     """
-    Универсальный вход для кадров.
+    Universal entry point for frame sequences.
+    ---
+    Универсальный вход для последовательности кадров.
     """
     if _frames_pipe_supported(f):
         _save_frames_video_pipe(frames, out_file, fps, crf, f, preset, audio_wav)
     else:
         _save_frames_video_png(frames, out_file, fps, crf, f, preset, audio_wav)
 
-def _extract_audio(src, out_file):
+
+def _extract_audio(src, out_file) -> None:
     """
-    Извлечь звуковую дорожку исходника в M4A.
+    Extracts the source audio track into M4A.
+    ---
+    Извлекает звуковую дорожку исходника в M4A.
     """
     _run_ffmpeg([
         FFMPEG_PATH, "-y", "-hide_banner", "-loglevel", "error",
@@ -1100,9 +1330,12 @@ def _extract_audio(src, out_file):
         out_file,
     ])
 
-def _encode_audio(wav, out_file):
+
+def _encode_audio(wav, out_file) -> None:
     """
-    Перекодировать WAV в M4A.
+    Re-encodes WAV into M4A.
+    ---
+    Перекодирует WAV в M4A.
     """
     _run_ffmpeg([
         FFMPEG_PATH, "-y", "-hide_banner", "-loglevel", "error",
@@ -1112,8 +1345,11 @@ def _encode_audio(wav, out_file):
         out_file,
     ])
 
-def _extract_first_frame(src, out_png):
+
+def _extract_first_frame(src, out_png) -> None:
     """
+    First video frame as PNG.
+    ---
     Первый кадр видео в PNG.
     """
     _run_ffmpeg([
@@ -1123,9 +1359,12 @@ def _extract_first_frame(src, out_png):
         out_png,
     ])
 
-def _save_audio_to_temp(audio):
+
+def _save_audio_to_temp(audio) -> str:
     """
-    Сохраняет AUDIO во временный WAV.
+    Saves an AUDIO dict into a temporary WAV file.
+    ---
+    Сохраняет AUDIO-словарь во временный WAV.
     """
     wf = audio.get("waveform")
     sr = int(audio.get("sample_rate", 44100))
@@ -1147,17 +1386,23 @@ def _save_audio_to_temp(audio):
         w.writeframes(pcm.tobytes())
     return os.path.abspath(path)
 
-def _make_png_text_chunk(keyword, text):
+
+def _make_png_text_chunk(keyword, text) -> bytes:
     """
-    PNG tEXt chunk.
+    Builds a PNG tEXt chunk.
+    ---
+    Собирает PNG tEXt-чанк.
     """
     body = keyword.encode("latin-1") + b"\x00" + text.encode("latin-1")
     crc = zlib.crc32(b"tEXt" + body) & 0xFFFFFFFF
     return struct.pack(">I", len(body)) + b"tEXt" + body + struct.pack(">I", crc)
 
-def _embed_png_metadata(png_path, prompt, extra_pnginfo):
+
+def _embed_png_metadata(png_path, prompt, extra_pnginfo) -> None:
     """
-    Вшивает workflow/prompt в PNG.
+    Embeds workflow/prompt into PNG tEXt chunks right after IHDR.
+    ---
+    Вшивает workflow/prompt в PNG tEXt-чанки сразу после IHDR.
     """
     try:
         workflow_json = None
@@ -1209,21 +1454,29 @@ def _embed_png_metadata(png_path, prompt, extra_pnginfo):
     except Exception as e:
         logger.warning(f"PNG metadata embed failed for {png_path}: {e}")
 
-def _ffmeta_escape(s):
+
+def _ffmeta_escape(s: str) -> str:
+    """
+    Escapes ffmetadata special characters.
+    ---
+    Экранирует спецсимволы ffmetadata.
+    """
     return (
         s.replace("\\", "\\\\")
         .replace("=", "\\=")
         .replace(";", "\\;")
         .replace("#", "\\#")
-        .replace("\n", "\\n")
+        .replace("\n", "\\\n")
     )
 
-def _copy_with_metadata(src, out_file, meta_dict):
+
+def _copy_with_metadata(src, out_file, meta_dict) -> None:
     """
-    Быстрая КОПИЯ файла с вшивкой метаданных: ремукс -c copy без
-    перекодирования (энкодеры не запускаются).
     Fast COPY of the file with metadata embedded: -c copy remux without
     re-encoding (no encoders are started).
+    ---
+    Быстрая КОПИЯ файла с вшивкой метаданных: ремукс -c copy без
+    перекодирования (энкодеры не запускаются).
     """
     ext = os.path.splitext(out_file)[1].lstrip(".").lower()
     fd, meta_path = tempfile.mkstemp(prefix="agsoft_meta_", suffix=".ffmeta")
@@ -1250,11 +1503,14 @@ def _copy_with_metadata(src, out_file, meta_dict):
         try:
             if os.path.exists(meta_path):
                 os.remove(meta_path)
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug(f"[AGSoft Video Save] ffmeta cleanup failed: {e}")
 
-def _embed_metadata(video_file, meta_dict):
+
+def _embed_metadata(video_file, meta_dict) -> None:
     """
+    Embeds metadata into video via ffmetadata remux (in-place).
+    ---
     Вшивает метаданные в видео через ffmetadata remux (in-place).
     """
     ext = os.path.splitext(video_file)[1].lstrip(".").lower()
@@ -1271,10 +1527,16 @@ def _embed_metadata(video_file, meta_dict):
         try:
             if os.path.exists(tmp_out):
                 os.remove(tmp_out)
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug(f"[AGSoft Video Save] remux temp cleanup failed: {e}")
 
-def _unescape_ffmetadata(s):
+
+def _unescape_ffmetadata(s: str) -> str:
+    """
+    Reverses ffmetadata escaping.
+    ---
+    Снимает экранирование ffmetadata.
+    """
     out = []
     i = 0
     n = len(s)
@@ -1289,7 +1551,13 @@ def _unescape_ffmetadata(s):
             i += 1
     return "".join(out)
 
+
 def _parse_ffmetadata_comment(text):
+    """
+    Reads the workflow JSON from an ffmetadata comment line.
+    ---
+    Читает JSON воркфлоу из строки comment в ffmetadata.
+    """
     m = re.search(r"^comment=(.+)$", text, re.M)
     if not m:
         return None
@@ -1301,7 +1569,13 @@ def _parse_ffmetadata_comment(text):
         return _unwrap_workflow(data.get("workflow"))
     return None
 
+
 def _comment_to_workflow(raw):
+    """
+    Parses a raw comment string into the pure workflow graph.
+    ---
+    Разбирает сырую строку comment в чистый граф воркфлоу.
+    """
     if not raw:
         return None
     try:
@@ -1312,7 +1586,13 @@ def _comment_to_workflow(raw):
         return _unwrap_workflow(data.get("workflow"))
     return _unwrap_workflow(data)
 
+
 def _iter_boxes(buf, start, end):
+    """
+    Iterates MP4 boxes inside a buffer range.
+    ---
+    Перебирает MP4-боксы в диапазоне буфера.
+    """
     p = start
     while p + 8 <= end:
         n = struct.unpack(">I", buf[p:p + 4])[0]
@@ -1322,7 +1602,13 @@ def _iter_boxes(buf, start, end):
         yield t, p + 8, min(p + n, end)
         p += n
 
+
 def _parse_data_box(item):
+    """
+    Extracts the string payload of an MP4 data box.
+    ---
+    Извлекает строковое содержимое MP4 data-бокса.
+    """
     q = 0
     while q + 8 <= len(item):
         n = struct.unpack(">I", item[q:q + 4])[0]
@@ -1333,9 +1619,12 @@ def _parse_data_box(item):
         q += n
     return None
 
+
 def _extract_mp4_comment(path):
     """
-    Нативный парсер MP4/MOV.
+    Native MP4/MOV comment parser (moov/udta/meta/keys/ilst).
+    ---
+    Нативный парсер MP4/MOV comment (moov/udta/meta/keys/ilst).
     """
     with open(path, "rb") as f:
         f.seek(0, 2)
@@ -1378,14 +1667,14 @@ def _extract_mp4_comment(path):
                 if t2 == b"keys":
                     cnt = struct.unpack(">I", body[s2 + 4:s2 + 8])[0]
                     p = s2 + 8
-                    for i in range(1, cnt + 1):
+                    for _ in range(1, cnt + 1):
                         if p + 8 > e2:
                             break
                         n = struct.unpack(">I", body[p:p + 4])[0]
                         if n < 8 or p + n > e2:
                             break
-                        if body[p + 4:p + 8] == b"key":
-                            keys[i] = body[p + 12:p + n].decode("utf-8", "ignore")
+                        if body[p + 4:p + 8] == b"key ":
+                            keys[len(keys) + 1] = body[p + 12:p + n].decode("utf-8", "ignore")
                         p += n
                 elif t2 == b"ilst":
                     ilst = body[s2:e2]
@@ -1406,9 +1695,12 @@ def _extract_mp4_comment(path):
             p += n
         return None
 
+
 def _extract_mkv_comment(path):
     """
-    Нативный парсер EBML/MKV/WebM.
+    Native EBML/MKV/WebM comment parser (Tags/Tag/SimpleTag).
+    ---
+    Нативный парсер EBML/MKV/WebM comment (Tags/Tag/SimpleTag).
     """
     SEG, TAGS, TAG, SIMPLE, NAME, STR = (
         0x18538067,
@@ -1452,19 +1744,19 @@ def _extract_mkv_comment(path):
                 size = (size << 8) | nb[0]
             return eid, size
 
-        def scan(limit):
+        def scan(bound):
             name = None
-            while f.tell() < limit:
+            while f.tell() < bound:
                 eid, size = read_hdr()
                 if eid is None:
                     return None
                 nxt = f.tell() + size
-                if nxt > limit:
+                if nxt > bound:
                     if eid in (SEG, TAGS, TAG, SIMPLE):
-                        r = scan(limit)
+                        r = scan(bound)
                         if r:
                             return r
-                        f.seek(limit)
+                        f.seek(bound)
                         return None
                     return None
                 if eid == NAME:
@@ -1481,11 +1773,15 @@ def _extract_mkv_comment(path):
                         return r
                 f.seek(nxt)
             return None
+
         return scan(limit)
+
 
 def _extract_workflow_sync(tmp, ext):
     """
-    Синхронное извлечение воркфлоу.
+    Synchronous workflow extraction: native parsers first, ffmpeg fallback.
+    ---
+    Синхронное извлечение воркфлоу: сначала нативные парсеры, потом ffmpeg.
     """
     workflow = None
     try:
@@ -1497,35 +1793,46 @@ def _extract_workflow_sync(tmp, ext):
         logger.warning(f"[AGSoft Video Save] native meta parse failed: {e}")
     if workflow is None and _ffmpeg_available():
         try:
-            proc = _sp_run(
-                [
-                    FFMPEG_PATH,
-                    "-nostdin",
-                    "-hide_banner",
-                    "-i",
-                    tmp,
-                    "-f",
-                    "ffmetadata",
-                    "-",
-                ],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-                text=True,
-                encoding="utf-8",
-                errors="ignore",
-                timeout=30,
+            _rc, out, _err = _run_coro_sync(
+                _ffmpeg_capture_async(
+                    [
+                        FFMPEG_PATH,
+                        "-nostdin",
+                        "-hide_banner",
+                        "-i",
+                        tmp,
+                        "-f",
+                        "ffmetadata",
+                        "-",
+                    ],
+                    30,
+                )
             )
-            workflow = _parse_ffmetadata_comment(proc.stdout or "")
+            workflow = _parse_ffmetadata_comment(out)
         except Exception as e:
             logger.warning(f"[AGSoft Video Save] ffmpeg meta fallback failed: {e}")
     return workflow
 
+
+def _is_loopback(request) -> bool:
+    """
+    True for local callers: mutating routes serve only the local UI.
+    ---
+    True для локальных вызовов: мутирующие роуты обслуживают только локальный UI.
+    """
+    remote = request.remote or ""
+    return remote in ("127.0.0.1", "::1") or remote.startswith("127.")
+
+
 @PromptServer.instance.routes.post("/agsoft/embed_workflow")
 async def agsoft_embed_workflow(request):
     """
-    JS endpoint для вшивки воркфлоу.
+    JS endpoint for embedding the workflow into a saved file.
+    ---
+    JS endpoint для вшивки воркфлоу в сохранённый файл.
     """
+    if not _is_loopback(request):
+        return web.json_response({"ok": False, "error": "local only"})
     try:
         data = await request.json()
         path = data.get("path") or ""
@@ -1555,10 +1862,13 @@ async def agsoft_embed_workflow(request):
         logger.warning(f"[AGSoft Video Save] embed_workflow failed: {e}")
         return web.json_response({"ok": False, "error": str(e)})
 
+
 @PromptServer.instance.routes.post("/agsoft/extract_workflow")
 async def agsoft_extract_workflow(request):
     """
-    JS endpoint для восстановления воркфлоу из перетащенного видео.
+    JS endpoint restoring the workflow from a dropped video (streaming upload).
+    ---
+    JS endpoint восстановления воркфлоу из перетащенного видео (streaming upload).
     """
     tmp = None
     try:
@@ -1575,10 +1885,7 @@ async def agsoft_extract_workflow(request):
         if field is None:
             return web.json_response({"workflow": None})
         suffix = os.path.splitext(field.filename or "")[1] or ".mp4"
-        fd, tmp = tempfile.mkstemp(
-            prefix="agsoft_drop_",
-            suffix=suffix,
-        )
+        fd, tmp = tempfile.mkstemp(prefix="agsoft_drop_", suffix=suffix)
         os.close(fd)
         written = 0
         too_large = False
@@ -1596,8 +1903,8 @@ async def agsoft_extract_workflow(request):
         finally:
             try:
                 await asyncio.to_thread(out.close)
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug(f"[AGSoft Video Save] drop file close failed: {e}")
         if too_large:
             return web.json_response({"workflow": None, "error": "file too large"})
         ext = os.path.splitext(field.filename or "")[1].lstrip(".").lower()
@@ -1611,8 +1918,9 @@ async def agsoft_extract_workflow(request):
             try:
                 if os.path.exists(tmp):
                     os.remove(tmp)
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug(f"[AGSoft Video Save] drop temp cleanup failed: {e}")
+
 
 # ------------------------------------------------------------------------------
 # ENDPOINT: /agsoft/video_save_now — кнопки над превью сохраняют текущий
@@ -1624,12 +1932,14 @@ async def agsoft_extract_workflow(request):
 # ------------------------------------------------------------------------------
 @PromptServer.instance.routes.post("/agsoft/video_save_now")
 async def agsoft_video_save_now(request):
+    if not _is_loopback(request):
+        return web.json_response({"ok": False, "error": "local only"})
     try:
         data = await request.json()
         src = data.get("path", "") or ""
-        filename = data.get("filename", "") or ""
+        filename = os.path.basename(data.get("filename", "") or "")
         ftype = data.get("type", "") or "temp"
-        fsub = data.get("subfolder", "") or ""
+        fsub = _norm_subfolder(data.get("subfolder", "") or "")
         if not src and filename:
             bases = {
                 "temp": folder_paths.get_temp_directory(),
@@ -1643,11 +1953,15 @@ async def agsoft_video_save_now(request):
             return web.json_response({"ok": False, "error": "file missing"})
         if not _read_path_allowed(src):
             return web.json_response({"ok": False, "error": "path not allowed"})
+        if os.path.getsize(src) <= 0:
+            return web.json_response({"ok": False, "error": "empty file"})
         params = data.get("params", {}) or {}
-        prefix = params.get("filename_prefix", "AGSoft_Video") or "AGSoft_Video"
+        prefix = _safe_prefix(params.get("filename_prefix", "AGSoft_Video"))
         sub = _norm_subfolder(params.get("subfolder", ""))
-        target_dir = folder_paths.get_output_directory()
-        target_dir = os.path.join(target_dir, sub) if sub else target_dir
+        out_base = folder_paths.get_output_directory()
+        target_dir = os.path.join(out_base, sub) if sub else out_base
+        if not _contained_in(target_dir, out_base):
+            return web.json_response({"ok": False, "error": "path not allowed"})
         with_meta = bool(data.get("embed_metadata"))
         workflow = _unwrap_workflow(data.get("workflow")) if with_meta else None
         prompt = data.get("prompt") if with_meta else None
@@ -1655,6 +1969,10 @@ async def agsoft_video_save_now(request):
         def _do_save():
             os.makedirs(target_dir, exist_ok=True)
             ext = os.path.splitext(src)[1].lstrip(".").lower()
+            if ext == "png":
+                with open(src, "rb") as fh:
+                    if fh.read(8) != b"\x89PNG\r\n\x1a\n":
+                        raise ValueError("source is not a valid PNG")
             dst = os.path.join(
                 target_dir,
                 f"{prefix}_{time.strftime('%Y%m%d_%H%M%S')}.{ext}",
@@ -1691,9 +2009,16 @@ async def agsoft_video_save_now(request):
         logger.warning(f"[AGSoft Video Save] video_save_now failed: {e}")
         return web.json_response({"ok": False, "error": str(e)})
 
+
 class AGSoftVideoSave:
+    """
+    🎬 AGSoft Video Save: save/convert video with optional audio, M4A and PNG.
+    ---
+    🎬 AGSoft Video Save: сохранение/конвертация видео со звуком, M4A и PNG.
+    """
+
     @classmethod
-    def INPUT_TYPES(cls):
+    def INPUT_TYPES(cls) -> dict:
         return {
             "required": {
                 "filename_prefix": (
@@ -1971,25 +2296,25 @@ class AGSoftVideoSave:
 
     def save_video(
         self,
-        filename_prefix,
-        subfolder,
-        video_path,
-        frame_rate,
-        format,
-        preset,
-        crf,
-        save_video,
-        save_video_with_audio,
-        save_audio,
-        save_image,
-        save_metadata,
-        save_output,
-        images=None,
-        video=None,
-        audio=None,
-        prompt=None,
-        extra_pnginfo=None,
-    ):
+        filename_prefix: str,
+        subfolder: str,
+        video_path: str,
+        frame_rate: float,
+        format: str,
+        preset: str,
+        crf: int,
+        save_video: bool,
+        save_video_with_audio: bool,
+        save_audio: bool,
+        save_image: bool,
+        save_metadata: bool,
+        save_output: bool,
+        images: Optional[Any] = None,
+        video: Optional[Any] = None,
+        audio: Optional[Any] = None,
+        prompt: Optional[Any] = None,
+        extra_pnginfo: Optional[Any] = None,
+    ) -> dict:
         audio_wav = None
         try:
             # ------------------------------------------------------------------
@@ -2031,7 +2356,8 @@ class AGSoftVideoSave:
                                     "workflow_embedded": False,
                                     "supports_workflow": False,
                                 }
-                            except Exception:
+                            except Exception as e:
+                                logger.warning(f"[AGSoft Video Save] no-op remux failed: {e}")
                                 preview = None
                         if preview is None:
                             ext = os.path.splitext(src_preview)[1].lstrip(".").lower()
@@ -2092,7 +2418,7 @@ class AGSoftVideoSave:
                     "result": ("", video_obj, audio, video_tensor, images),
                 }
             # ------------------------------------------------------------------
-            # Обычный режим сохранения
+            # Обычный режим сохранения / Regular save mode
             # ------------------------------------------------------------------
             f = FORMAT_PRESETS.get(format, FORMAT_PRESETS["video/h264-mp4"])
             if f.get("acodec") is None:
@@ -2114,7 +2440,9 @@ class AGSoftVideoSave:
             elif video_path and os.path.exists(video_path):
                 src_video = os.path.realpath(video_path)
                 if not _read_path_allowed(src_video):
-                    raise ValueError("[AGSoft Video Save] video_path must be inside ComfyUI input/output/temp folders.")
+                    raise ValueError(
+                        "[AGSoft Video Save] video_path must be inside ComfyUI input/output/temp folders."
+                    )
                 logger.info(f"Converting video path: {src_video}")
             frames = None
             tensor_from_images = False
@@ -2122,7 +2450,9 @@ class AGSoftVideoSave:
                 if images is None or len(images) == 0:
                     raise ValueError("[AGSoft Video Save] No source: connect video, video_path or images.")
                 if f.get("vcodec") == "copy":
-                    logger.warning("video/copy-mp4 is not supported for image frames. Falling back to video/h264-mp4.")
+                    logger.warning(
+                        "video/copy-mp4 is not supported for image frames. Falling back to video/h264-mp4."
+                    )
                     format = "video/h264-mp4"
                     f = FORMAT_PRESETS[format]
                 tensor_from_images = True
@@ -2133,6 +2463,7 @@ class AGSoftVideoSave:
                 logger.info(f"Saving {len(frames)} frames from IMAGE tensor")
             # ------------------------------------------------------------------
             # Probe звука исходника делаем только если он реально нужен.
+            # Probe the source audio only when it is actually needed.
             # ------------------------------------------------------------------
             has_src_audio = False
             need_src_audio_probe = (
@@ -2165,9 +2496,11 @@ class AGSoftVideoSave:
                 out_type = "temp"
             sub_clean = _norm_subfolder(subfolder)
             output_dir = os.path.join(base_dir, sub_clean) if sub_clean else base_dir
+            if not _contained_in(output_dir, base_dir):
+                raise ValueError("[AGSoft Video Save] subfolder escapes the target directory.")
             os.makedirs(output_dir, exist_ok=True)
             timestamp = time.strftime("%Y%m%d_%H%M%S")
-            base_name = f"{filename_prefix}_{timestamp}"
+            base_name = f"{_safe_prefix(filename_prefix)}_{timestamp}"
             video_file = None
             video_with_audio = None
             audio_file = None
@@ -2175,7 +2508,7 @@ class AGSoftVideoSave:
             silent_out = os.path.join(output_dir, f"{base_name}.{f['ext']}")
             audio_out = os.path.join(output_dir, f"{base_name}_audio.{f['ext']}")
             # ------------------------------------------------------------------
-            # Источник: видео
+            # Источник: видео / Source: video
             # ------------------------------------------------------------------
             if src_video is not None:
                 if save_video and save_video_with_audio:
@@ -2202,7 +2535,8 @@ class AGSoftVideoSave:
                     try:
                         _strip_audio_copy(audio_out, silent_out)
                         video_file = silent_out
-                    except Exception:
+                    except Exception as e:
+                        logger.warning(f"[AGSoft Video Save] audio strip copy failed: {e}")
                         _convert_video_silent(
                             src_video,
                             silent_out,
@@ -2254,7 +2588,7 @@ class AGSoftVideoSave:
                     saved_image = os.path.join(output_dir, f"{base_name}.png")
                     _extract_first_frame(src_video, saved_image)
             # ------------------------------------------------------------------
-            # Источник: кадры
+            # Источник: кадры / Source: frames
             # ------------------------------------------------------------------
             else:
                 if save_video and save_video_with_audio and audio_wav is not None:
@@ -2271,7 +2605,8 @@ class AGSoftVideoSave:
                     try:
                         _strip_audio_copy(audio_out, silent_out)
                         video_file = silent_out
-                    except Exception:
+                    except Exception as e:
+                        logger.warning(f"[AGSoft Video Save] audio strip copy failed: {e}")
                         _save_frames_video(
                             frames,
                             silent_out,
@@ -2388,15 +2723,17 @@ class AGSoftVideoSave:
             if audio_wav is not None:
                 try:
                     os.remove(audio_wav)
-                except Exception:
-                    pass
+                except Exception as e:
+                    logger.debug(f"[AGSoft Video Save] temp wav cleanup failed: {e}")
 
     @classmethod
-    def IS_CHANGED(cls, **kwargs):
+    def IS_CHANGED(cls, **kwargs) -> float:
+        # Всегда пересчитывать: результат зависит от файлов и включённых опций.
+        # Always recompute: the result depends on files and enabled options.
         return float("nan")
 
     @classmethod
-    def VALIDATE_INPUTS(cls, **kwargs):
+    def VALIDATE_INPUTS(cls, **kwargs) -> Union[bool, str]:
         video = kwargs.get("video")
         images = kwargs.get("images")
         video_path = kwargs.get("video_path", "") or ""
@@ -2410,6 +2747,7 @@ class AGSoftVideoSave:
             if not _read_path_allowed(video_path):
                 return f"Video path must be inside ComfyUI input/output/temp folders: {video_path}"
         return True
+
 
 NODE_CLASS_MAPPINGS = {
     "AGSoftVideoSave": AGSoftVideoSave
