@@ -556,7 +556,7 @@ app.registerExtension({
             : null;
         node.computeSize = function (...args) {
             const s = origComputeSize ? origComputeSize(...args) : [this.size[0], this.size[1]];
-            if (Array.isArray(s)) {
+            if (Array.isArray(s) && !vueMode) {
                 s[1] = Math.max(0, s[1] - previewExtra);
             }
             return s;
@@ -1043,9 +1043,11 @@ app.registerExtension({
         Object.assign(mWrap.style, {
             position: "relative",
             width: "100%",
-            height: "348px",
+            height: "100%",
+            minHeight: "64px",
             display: "none",
             flexDirection: "column",
+            flex: "1 1 auto",
             background: "#14161b",
             borderRadius: "4px",
             overflow: "hidden",
@@ -1208,6 +1210,8 @@ app.registerExtension({
         const mirrorWidget = node.addDOMWidget("agsoft_preview_mirror", "div", mWrap, {
             serialize: false,
             hideOnZoom: false,
+            getHeight: () => 64,
+            getMinHeight: () => 64,
         });
         const syncMirrorFocus = () => {
             const items = node._agsoft_items || [];
@@ -1316,6 +1320,23 @@ app.registerExtension({
         mRO.observe(mBody);
         // Переключение режима: ровно один видимый DOM-виджет на режим.
         // Mode switch: exactly one visible DOM widget per mode.
+        const syncMirrorBox = () => {
+            if (!vueMode || !mWrap) return;
+            let el = mWrap.parentElement;
+            while (el && el !== document.body && el.children.length === 1) {
+                el.style.display = "flex";
+                el.style.flexDirection = "column";
+                el.style.flex = "1 1 auto";
+                el.style.height = "100%";
+                el.style.minHeight = "0";
+                el = el.parentElement;
+            }
+            if (el && el !== document.body) {
+                el.style.flex = "1 1 auto";
+                el.style.minHeight = "0";
+            }
+            mWrap.style.height = "100%";
+        };
         let vueSpaceGiven = false;
         const setVueMode = (on) => {
             if (vueMode === on) return;
@@ -1323,7 +1344,7 @@ app.registerExtension({
             if (mirrorWidget) {
                 mirrorWidget.hidden = !on;
                 mirrorWidget.computeSize = on
-                    ? function (width) { return [width || 220, 348]; }
+                    ? function (width) { return [width || 220, 64]; }
                     : function () { return [0, -4]; };
             }
             mWrap.style.display = on ? "flex" : "none";
@@ -1335,6 +1356,7 @@ app.registerExtension({
             }
             topBar.style.display = on ? "none" : "flex";
             if (on) {
+                syncMirrorBox();
                 buildMirror();
                 if (!vueSpaceGiven) {
                     vueSpaceGiven = true;
@@ -1357,8 +1379,13 @@ app.registerExtension({
         const ctl = {
             checkMode(now) {
                 const setting = vueNodesSetting();
-                const vue = setting != null ? setting : (now - canvasAt) > 1500;
+                const inVueDom = !!(
+                    (mWrap && mWrap.closest("[data-testid], .lg-node, .graph-node, [class*='node']")) ||
+                    (topBar && topBar.closest("[data-testid], .lg-node, .graph-node, [class*='node']"))
+                );
+                const vue = setting != null ? setting : (inVueDom || (now - canvasAt) > 1500);
                 setVueMode(vue);
+                if (vueMode) syncMirrorBox();
             },
         };
         sipWatch(ctl);
