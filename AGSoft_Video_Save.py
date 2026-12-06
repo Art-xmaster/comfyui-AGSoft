@@ -124,7 +124,7 @@ from aiohttp import web
 import folder_paths
 from server import PromptServer
 
-print("[AGSoft Video Save] v12.06 loaded (async ffmpeg core, local-only save routes, capped decode)")
+# print("[AGSoft Video Save] v12.06 loaded (async ffmpeg core, local-only save routes, capped decode)")
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
