@@ -2,53 +2,69 @@
 // AGSoft_Video_Save.js
 // ==============================================================================
 // JS extension for the 🎬AGSoft Video Save node.
+// Version: v12.06r9
 //
 // Features:
 // - in-node result preview;
 // - serialized preview that survives page reload;
-// - Load Video-style vertical resize;
+// - Load Video-style vertical resize (Classic renderer);
 // - workflow embedding from browser;
 // - workflow restore by dragging saved video;
 // - safe passthrough for files without embedded workflow;
 // - preview revive only for AGSoft preview containers;
-// - v3.02: button row OVER the preview [💾 Save + Meta] / [💾 Save] (copy /
+// - button row OVER the preview [💾🎬 Save + Meta] / [💾🎬 Save] (copy /
 //   -c copy remux, NO re-encode) + info footer under the preview;
-// - v3.04: spoiler arrow — all settings widgets collapse; only the save
-//   buttons, the preview and the info footer stay visible; state is stored
-//   in node.properties and survives reloads;
-// - v3.05: a NEW node is created fully EXPANDED (users must see the
-//   settings); the arrow is a state indicator (▲ = collapsed, ▼ = expanded);
-//   save buttons got the video icon: [💾🎬 Save + Meta] / [💾🎬 Save].
+// - spoiler arrow — all settings widgets collapse; only the save buttons,
+//   the preview and the info footer stay visible; state is stored in
+//   node.properties and survives reloads;
+// - a NEW node is created fully EXPANDED (users must see the settings);
+// - Nodes 2.0 (Vue renderer) is NOT supported: the node shows a warning stub
+//   with a one-click switch back to the Classic renderer. All sizing code is
+//   disabled while that renderer is active, so the node stays compact.
 //
 // ---
 //
 // JS-расширение для ноды 🎬AGSoft Video Save.
+// Версия: v12.06r9
 //
 // Возможности:
 // - превью результата внутри ноды;
 // - сериализуемое превью, переживающее перезагрузку страницы;
-// - вертикальный ресайз как в Load Video;
+// - вертикальный ресайз как в Load Video (Classic-рендерер);
 // - вшивка воркфлоу из браузера;
 // - восстановление воркфлоу перетаскиванием сохранённого видео;
 // - безопасная передача файла дальше, если воркфлоу внутри нет;
 // - оживление превью только для превью-контейнеров AGSoft;
-// - v3.02: панель кнопок НАД превью [💾 Save + Meta] / [💾 Save] (копия /
+// - панель кнопок НАД превью [💾🎬 Save + Meta] / [💾🎬 Save] (копия /
 //   ремукс -c copy БЕЗ перекодирования) + строка информации под превью;
-// - v3.04: спойлер-стрелка — все виджеты настроек сворачиваются; видимыми
-//   остаются кнопки сохранения, превью и строка информации; состояние
-//   хранится в node.properties и переживает перезагрузку;
-// - v3.05: НОВАЯ нода создаётся полностью РАЗВЁРНУТОЙ (пользователь должен
-//   видеть настройки); стрелка — индикатор состояния (▲ = свёрнуто,
-//   ▼ = развернуто); кнопки сохранения получили иконку видео:
-//   [💾🎬 Save + Meta] / [💾 Save].
+// - спойлер-стрелка — все виджеты настроек сворачиваются; видимыми остаются
+//   кнопки сохранения, превью и строка информации; состояние хранится в
+//   node.properties и переживает перезагрузку;
+// - НОВАЯ нода создаётся полностью РАЗВЁРНУТОЙ (пользователь видит настройки);
+// - Nodes 2.0 (Vue-рендерер) НЕ поддерживается: нода показывает заглушку
+//   с предупреждением и кнопкой переключения на Classic. Пока этот рендерер
+//   активен, весь код размеров отключён, поэтому нода остаётся компактной.
 //
 // Author: AGSoft
-// Date: 22.09.2026
+// Date: 06.12.2026
 // ==============================================================================
 import { app } from "../../../scripts/app.js";
 import { api } from "../../../scripts/api.js";
 
-console.log("[AGSoft Video Save] JS extension loaded v3.05 (new node expanded, arrow-state spoiler, video icons on save buttons)");
+console.log("[AGSoft Video Save] JS extension loaded v12.06r9 (Nodes 2.0 warning stub, Classic layout intact)");
+
+// ------------------------------------------------------------------------------
+// Изоляция шагов: сбой одного шага не отключает остальные.
+// Step isolation: one failing step never disables the others.
+// ------------------------------------------------------------------------------
+function safe(fn, label) {
+    try {
+        return fn();
+    } catch (e) {
+        console.warn("[AGSoft Video Save] " + label + " skipped:", e);
+        return null;
+    }
+}
 
 // ------------------------------------------------------------------------------
 // Простой toast (как в Save Image Plus).
@@ -67,6 +83,7 @@ const showToast = (msg, isError) => {
         borderRadius: "6px",
         fontFamily: "sans-serif",
         fontSize: "13px",
+        whiteSpace: "pre-line",
         zIndex: 9999,
         boxShadow: "0 4px 12px rgba(0,0,0,0.4)",
         maxWidth: "70vw",
@@ -77,21 +94,25 @@ const showToast = (msg, isError) => {
     setTimeout(() => {
         t.style.opacity = "0";
         setTimeout(() => t.remove(), 300);
-    }, 3000);
+    }, 4000);
 };
 
 // ------------------------------------------------------------------------------
 // Контейнеры, где браузер может не сыграть звук — используем живой транскод.
+// Containers the browser may not play — use the live transcode route.
 // ------------------------------------------------------------------------------
 const TRANSCODE_EXT = ["mkv", "avi", "ts", "m2ts", "vob", "flv", "wmv", "mpg", "mpeg"];
 const ANY_VIDEO_RE = /\.(mp4|mkv|webm|mov|m4v|avi)$/i;
 const META_VIDEO_RE = /\.(mp4|m4v|mov|mkv|webm)$/i;
 // Не пытаемся вытаскивать воркфлоу из огромных файлов.
 // Слишком большие файлы передаются дальше в ComfyUI без анализа.
+// Do not try to extract workflows from huge files.
+// Oversized files are passed through to ComfyUI untouched.
 const MAX_DROP_RESTORE_BYTES = 2 * 1024 * 1024 * 1024;
 
 // ------------------------------------------------------------------------------
-// Revive теперь работает только внутри превью AGSoft, а не для всех медиа.
+// Revive работает только внутри превью AGSoft, а не для всех медиа.
+// Revive works only inside AGSoft previews, not for all media.
 // ------------------------------------------------------------------------------
 (function bindPreviewRevive() {
     const MEDIA_SEL = ".agsoft-save-preview video, .agsoft-save-preview audio";
@@ -121,7 +142,9 @@ const MAX_DROP_RESTORE_BYTES = 2 * 1024 * 1024 * 1024;
                     el.load();
                 }
                 if (el.dataset && el.dataset.agsoftWasPlaying === "1") {
-                    el.play().catch(() => {});
+                    el.play().catch((err) => {
+                        console.warn("[AGSoft Video Save] revive play skipped:", err);
+                    });
                 }
             }
         }, 100);
@@ -140,6 +163,7 @@ const MAX_DROP_RESTORE_BYTES = 2 * 1024 * 1024 * 1024;
 
 // ------------------------------------------------------------------------------
 // Разворот обёртки { "workflow": <graph> } → чистый граф.
+// Unwrap { "workflow": <graph> } into the pure graph.
 // ------------------------------------------------------------------------------
 const unwrapWorkflow = (wf) => {
     if (wf && typeof wf === "object" && wf.workflow && !wf.nodes) {
@@ -149,6 +173,7 @@ const unwrapWorkflow = (wf) => {
 };
 
 // ------------------------------------------------------------------------------
+// Нода под курсором.
 // Node under cursor.
 // ------------------------------------------------------------------------------
 const nodeAtEvent = (e) => {
@@ -219,6 +244,7 @@ const bindWorkflowDrop = () => {
             const n = nodeAtEvent(e);
             const cls = ((n && n.comfyClass) || "") + " " + ((n && n.title) || "");
             // Если тащат на LoadVideo / LoadAudio — не мешаем штатной загрузке.
+            // Dropping onto LoadVideo / LoadAudio — leave native loading alone.
             if (n && /LoadVideo|LoadAudio/i.test(cls)) {
                 return;
             }
@@ -227,6 +253,7 @@ const bindWorkflowDrop = () => {
             }
             // Для не-мета контейнеров и слишком больших файлов — просто отдаём
             // drop обратно в ComfyUI, не пытаясь читать воркфлоу.
+            // Non-meta containers and oversized files go back to ComfyUI as-is.
             if (!META_VIDEO_RE.test(file.name) || file.size > MAX_DROP_RESTORE_BYTES) {
                 e.preventDefault();
                 e.stopPropagation();
@@ -300,26 +327,182 @@ const footerText = (p) => {
     return parts.join("  •  ");
 };
 
+// ------------------------------------------------------------------------------
+// Определение рендерера. Основной источник — настройка фронтенда; запасной —
+// тишина canvas-хуков ноды при живом канвасе и ноде в поле зрения.
+// Renderer detection. Primary source is the frontend setting; the fallback is
+// node canvas-hook silence while the canvas draws and the node is in view.
+// ------------------------------------------------------------------------------
+const VUE_SETTING = "Comfy.VueNodes.Enabled";
+const MODE_TICK_MS = 500;
+const VUE_SILENCE_MS = 1500;
+const CANVAS_FRESH_MS = 1000;
+const VUE_MIN_H = 64;
+
+const modeWatchers = new Set();
+let modeTimer = null;
+let canvasDrawAt = 0;
+let canvasHooked = false;
+
+function vueNodesSetting() {
+    if (!app.ui || !app.ui.settings || typeof app.ui.settings.getSettingValue !== "function") {
+        return null;
+    }
+    try {
+        const v = app.ui.settings.getSettingValue(VUE_SETTING);
+        return typeof v === "boolean" ? v : null;
+    } catch (e) {
+        return null;
+    }
+}
+
+function hookCanvasDraw() {
+    if (canvasHooked) return;
+    const c = app.canvas;
+    if (!c) return;
+    canvasHooked = true;
+    const orig = c.onDrawForeground;
+    c.onDrawForeground = function (ctx) {
+        if (orig) orig.apply(this, arguments);
+        canvasDrawAt = Date.now();
+    };
+}
+
+function nodeInViewport(node) {
+    const c = app.canvas;
+    const ds = c && c.ds;
+    const el = c && c.canvas;
+    if (!ds || !el || !node.pos || !node.size) return false;
+    const scale = Number(ds.scale) || 1;
+    const offX = Number(ds.offset && ds.offset[0]) || 0;
+    const offY = Number(ds.offset && ds.offset[1]) || 0;
+    const x0 = -offX;
+    const y0 = -offY;
+    const w = (el.clientWidth || 0) / scale;
+    const h = (el.clientHeight || 0) / scale;
+    if (!w || !h) return false;
+    return node.pos[0] + node.size[0] > x0 && node.pos[0] < x0 + w &&
+        node.pos[1] + node.size[1] > y0 && node.pos[1] < y0 + h;
+}
+
+function detectVue(st) {
+    const s = vueNodesSetting();
+    if (typeof s === "boolean") return s;
+    const inVueDom = !!(st.wrap && st.wrap.closest("[data-testid], .lg-node, .graph-node, [class*='node']"));
+    if (inVueDom) return true;
+    const now = Date.now();
+    if (now - canvasDrawAt > CANVAS_FRESH_MS) return st.vueActive;
+    if (!nodeInViewport(st.node)) return st.vueActive;
+    return now - st.nodeDrawAt > VUE_SILENCE_MS;
+}
+
+function syncPreviewBox(st) {
+    if (!st || !st.wrap) return;
+    if (st.vueActive) {
+        let el = st.wrap.parentElement;
+        while (el && el !== document.body && el.children.length === 1) {
+            el.style.display = "flex";
+            el.style.flexDirection = "column";
+            el.style.flex = "1 1 auto";
+            el.style.height = "100%";
+            el.style.minHeight = "0";
+            el = el.parentElement;
+        }
+        if (el && el !== document.body) {
+            el.style.flex = "1 1 auto";
+            el.style.minHeight = "0";
+        }
+        st.wrap.style.height = "100%";
+        return;
+    }
+    st.wrap.style.height = "100%";
+}
+
+function setVueMode(st, vue) {
+    if (st.vueActive === vue) {
+        if (vue) syncPreviewBox(st);
+        return;
+    }
+    st.vueActive = vue;
+    if (vue) {
+        syncPreviewBox(st);
+        if (!st.vueSpaceGiven) {
+            st.vueSpaceGiven = true;
+            const savedH = Number(st.node.size && st.node.size[1]) || 0;
+            const hasSavedPreview = !!(
+                st.node.widgets_values &&
+                st.node.widgets_values.some((v) => v && typeof v === "object" && (v.filename || v.path))
+            );
+            if (!hasSavedPreview) {
+                st.node.setSize([Math.max(220, Number(st.node.size[0]) || 220), savedH + 300]);
+            }
+        }
+    } else if (st.onClassicReturn) {
+        safe(st.onClassicReturn, "classic restore");
+    }
+    st.node.setDirtyCanvas(true, true);
+}
+
+function modeTick() {
+    safe(hookCanvasDraw, "canvas hook");
+    for (const st of modeWatchers) {
+        safe(() => setVueMode(st, detectVue(st)), "mode tick");
+    }
+}
+
+function watchMode(st) {
+    modeWatchers.add(st);
+    if (modeTimer === null) {
+        modeTimer = setInterval(modeTick, MODE_TICK_MS);
+    }
+}
+
+function unwatchMode(st) {
+    modeWatchers.delete(st);
+    if (modeWatchers.size === 0 && modeTimer !== null) {
+        clearInterval(modeTimer);
+        modeTimer = null;
+    }
+}
+
 app.registerExtension({
     name: "AGSoft.VideoSave",
     setup() {
         bindWorkflowDrop();
+        safe(hookCanvasDraw, "canvas hook");
     },
     async nodeCreated(node) {
         if (node.comfyClass !== "AGSoftVideoSave") return;
+
+        const st = {
+            node,
+            vueActive: vueNodesSetting() === true,
+            nodeDrawAt: Date.now(),
+            wrap: null,
+            vueSpaceGiven: false,
+            topBar: null,
+            media: null,
+            foot: null,
+            onClassicReturn: null,
+        };
+        node.__agsoftVideoSave = st;
+
         // ----------------------------------------------------------------------
         // Preview container: [button row] / [media] / [info footer]
-        // Контейнер превью: [панель кнопок] / [медиа] / [строка информации]
+        // Контейнер превью: [панель кнопок] / [медиа] / [инфострока]
         // ----------------------------------------------------------------------
         const wrap = document.createElement("div");
         wrap.className = "agsoft-save-preview";
         Object.assign(wrap.style, {
             width: "100%",
             height: "100%",
+            minHeight: `${VUE_MIN_H}px`,
             overflow: "hidden",
             display: "flex",
             flexDirection: "column",
+            flex: "1 1 auto",
         });
+        st.wrap = wrap;
         // Панель кнопок над превью (как в Save Image Plus).
         // Button row over the preview (like in Save Image Plus).
         const topBar = document.createElement("div");
@@ -329,6 +512,7 @@ app.registerExtension({
             gap: "4px",
             paddingBottom: "4px",
         });
+        st.topBar = topBar;
         const mkBtn = (label, title) => {
             const b = document.createElement("button");
             b.textContent = label;
@@ -345,22 +529,37 @@ app.registerExtension({
             });
             return b;
         };
-        // Спойлер-стрелка: индикатор состояния виджетов настроек.
+        // ----------------------------------------------------------------------
+        // Стрелка — CSS-треугольник: не зависит от шрифта и всегда видна.
         // ▲ = свёрнуто (виджеты скрыты), ▼ = развернуто (виджеты видны).
-        // Spoiler arrow: state indicator of the settings widgets.
+        // The arrow is a CSS triangle: font independent and always visible.
         // ▲ = collapsed (widgets hidden), ▼ = expanded (widgets visible).
+        // ----------------------------------------------------------------------
         const toggleBtn = document.createElement("button");
         Object.assign(toggleBtn.style, {
             flex: "none",
             width: "30px",
             height: "22px",
             background: "#3a3f4a",
-            color: "#fff",
             border: "none",
             borderRadius: "3px",
-            fontSize: "11px",
             cursor: "pointer",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: "0",
         });
+        const arrowEl = document.createElement("span");
+        Object.assign(arrowEl.style, {
+            display: "block",
+            width: "0",
+            height: "0",
+            borderLeft: "5px solid transparent",
+            borderRight: "5px solid transparent",
+            borderTop: "6px solid #ffffff",
+            transition: "transform 0.15s ease",
+        });
+        toggleBtn.appendChild(arrowEl);
         const btnMeta = mkBtn(
             "💾🎬 Save + Meta",
             "Save the current video into output (copy / -c copy remux, NO re-encode) WITH the workflow embedded.\n" +
@@ -384,6 +583,7 @@ app.registerExtension({
             background: "#000",
             overflow: "hidden",
         });
+        st.media = media;
         const videoEl = document.createElement("video");
         videoEl.controls = true;
         videoEl.loop = true;
@@ -412,6 +612,9 @@ app.registerExtension({
         Object.assign(foot.style, {
             flex: "none",
             height: "16px",
+            minHeight: "16px",
+            maxHeight: "16px",
+            boxSizing: "border-box",
             background: "#1b1e24",
             color: "#9aa4b2",
             fontSize: "10px",
@@ -424,10 +627,10 @@ app.registerExtension({
             whiteSpace: "nowrap",
         });
         foot.textContent = "";
+        st.foot = foot;
         wrap.appendChild(topBar);
         wrap.appendChild(media);
         wrap.appendChild(foot);
-
         let previewWidget = null;
 
         // ----------------------------------------------------------------------
@@ -456,11 +659,11 @@ app.registerExtension({
                 w.hidden = !visible;
                 if (visible) {
                     if (typeof w.show === "function") {
-                        try { w.show(); } catch (e) {}
+                        safe(() => w.show(), "widget show");
                     }
                 } else {
                     if (typeof w.hide === "function") {
-                        try { w.hide(); } catch (e) {}
+                        safe(() => w.hide(), "widget hide");
                     }
                 }
             }
@@ -468,11 +671,12 @@ app.registerExtension({
         const updateToggle = () => {
             // Стрелка = состояние: ▲ свёрнуто, ▼ развернуто.
             // Arrow = state: ▲ collapsed, ▼ expanded.
-            toggleBtn.textContent = collapsed ? "▲" : "▼";
+            arrowEl.style.transform = collapsed ? "rotate(180deg)" : "none";
             toggleBtn.title = collapsed
                 ? "Settings hidden — click to expand\nНастройки скрыты — нажмите, чтобы развернуть"
                 : "Settings shown — click to collapse\nНастройки видны — нажмите, чтобы свернуть";
         };
+        updateToggle();
 
         // ----------------------------------------------------------------------
         // Чтение настроек виджетов (имя/подпапка) для кнопок сохранения.
@@ -534,6 +738,7 @@ app.registerExtension({
 
         // ----------------------------------------------------------------------
         // Если живой транскод не поднялся, пробуем прямой стрим файла.
+        // If the live transcode failed, fall back to the direct file stream.
         // ----------------------------------------------------------------------
         const fallbackToStream = () => {
             try {
@@ -553,7 +758,8 @@ app.registerExtension({
         videoEl.addEventListener("error", fallbackToStream);
 
         // ----------------------------------------------------------------------
-        // Show preview + info footer
+        // Показ превью + строка информации.
+        // Show preview + info footer.
         // ----------------------------------------------------------------------
         const showPreview = (p, fromRestore) => {
             if (!p) return;
@@ -589,9 +795,7 @@ app.registerExtension({
                 videoEl.dataset.agsoftFallbackDone = "";
                 videoEl.src = url;
                 videoEl.load();
-                try {
-                    videoEl.pause();
-                } catch (e) {}
+                safe(() => videoEl.pause(), "pause");
             }
             previewWidget._saved = {
                 kind: p.kind || "file",
@@ -615,7 +819,16 @@ app.registerExtension({
         };
 
         // ----------------------------------------------------------------------
-        // Preview widget
+        // Состояние ресайза объявлено до виджета: опции высоты читают его.
+        // Resize state is declared before the widget: height options read it.
+        // ----------------------------------------------------------------------
+        const MIN_PREVIEW_H = 120;
+        let previewExtra = 0;
+        let baseHeight = null;
+
+        // ----------------------------------------------------------------------
+        // Виджет превью. В Vue возвращаем минимум VUE_MIN_H, чтобы не блокировать сжатие.
+        // Preview widget. In Vue return VUE_MIN_H so shrinking is not blocked.
         // ----------------------------------------------------------------------
         previewWidget = node.addDOMWidget(
             "agsoft_save_preview",
@@ -624,6 +837,9 @@ app.registerExtension({
             {
                 serialize: true,
                 hideOnZoom: false,
+                getHeight: () => (st.vueActive ? VUE_MIN_H : MIN_PREVIEW_H + previewExtra),
+                getMinHeight: () => (st.vueActive ? VUE_MIN_H : MIN_PREVIEW_H),
+                getMaxHeight: () => 4000,
                 getValue() {
                     return previewWidget._saved || null;
                 },
@@ -639,14 +855,13 @@ app.registerExtension({
         );
 
         // ----------------------------------------------------------------------
-        // Resize logic
+        // Логика ресайза (Classic). В Vue вычитание не применяется.
+        // Resize logic (Classic). In Vue no subtraction is applied.
         // ----------------------------------------------------------------------
-        const MIN_PREVIEW_H = 120;
-        let previewExtra = 0;
-        let baseHeight = null;
         previewWidget.computeSize = function (width) {
-            return [width || 200, MIN_PREVIEW_H + previewExtra];
+            return [width || 200, st.vueActive ? VUE_MIN_H : MIN_PREVIEW_H + previewExtra];
         };
+
         const origCompute = node.computeSize;
         const origComputeSize = origCompute
             ? function (...args) {
@@ -655,7 +870,7 @@ app.registerExtension({
             : null;
         node.computeSize = function (...args) {
             const s = origComputeSize ? origComputeSize(...args) : [this.size[0], this.size[1]];
-            if (Array.isArray(s)) {
+            if (Array.isArray(s) && !st.vueActive) {
                 s[1] = Math.max(0, s[1] - previewExtra);
             }
             return s;
@@ -673,12 +888,18 @@ app.registerExtension({
         // keepExtra: сохранить растяжку превью; heightHint: высота из workflow.
         // Apply spoiler state + recompute the node height.
         // keepExtra: preserve the preview stretch; heightHint: workflow height.
-        function applyState(st, keepExtra, heightHint) {
-            collapsed = !!st;
+        function applyState(stFlag, keepExtra, heightHint) {
+            collapsed = !!stFlag;
             setWidgetsVisible(!collapsed);
             updateToggle();
             node.properties = node.properties || {};
             node.properties["agsoft_widgets_collapsed"] = collapsed;
+            // В неподдерживаемом рендерере размеры не трогаем вовсе.
+            // In the unsupported renderer sizing is left completely alone.
+            if (st.vueActive) {
+                previewExtra = Math.max(0, keepExtra || 0);
+                return;
+            }
             const b = measureBase();
             let extra;
             if (heightHint != null) {
@@ -690,10 +911,14 @@ app.registerExtension({
             node.setSize([Math.max(220, Number(node.size[0]) || 220), b + extra]);
             node.setDirtyCanvas(true, true);
         }
-        toggleBtn.onclick = () => applyState(!collapsed, previewExtra, null);
+        toggleBtn.onclick = () => safe(
+            () => applyState(!collapsed, previewExtra, null),
+            "toggle"
+        );
 
         // ----------------------------------------------------------------------
-        // onExecuted: preview + embed workflow only if needed
+        // onExecuted: превью + вшивка воркфлоу только если нужно.
+        // onExecuted: preview + embed workflow only if needed.
         // ----------------------------------------------------------------------
         const origExecuted = node.onExecuted;
         node.onExecuted = function (output) {
@@ -731,20 +956,21 @@ app.registerExtension({
         };
 
         // ----------------------------------------------------------------------
-        // Vertical resize / layout sync (Load Video style)
-        // Вертикальный ресайз / синхронизация раскладки (как в Load Video)
+        // Вертикальный ресайз / синхронизация раскладки (как в Load Video).
+        // Vertical resize / layout sync (Load Video style).
         // ----------------------------------------------------------------------
         const syncLayout = (preserveUserHeight = true) => {
+            if (st.vueActive) return;
             const currentW = Math.max(220, Number(node.size && node.size[0]) || 220);
             const currentH = Math.max(0, Number(node.size && node.size[1]) || 0);
-            // Temporarily reset extra height to measure the true base height.
             // Временно сбрасываем extra, чтобы измерить реальную базовую высоту.
+            // Temporarily reset extra height to measure the true base height.
             const baseH = measureBase();
             let targetH = currentH;
-            // If the restored/current height is too small for the new widget set,
-            // force the correct minimum base height.
             // Если восстановленной/текущей высоты мало для нового набора виджетов,
             // принудительно ставим правильную минимальную базовую высоту.
+            // If the restored/current height is too small for the new widget set,
+            // force the correct minimum base height.
             if (!preserveUserHeight || targetH < baseH) {
                 targetH = baseH;
             }
@@ -752,7 +978,7 @@ app.registerExtension({
             node.setSize([currentW, targetH]);
             node.setDirtyCanvas(true, true);
         };
-        syncLayout(true);
+        safe(() => syncLayout(true), "initial sync");
         // Стартовое состояние спойлера: НОВАЯ нода = полностью развёрнута
         // (пользователь должен видеть настройки); загруженная нода = состояние
         // из node.properties. Превью новой ноды получает +300px растяжки.
@@ -766,33 +992,62 @@ app.registerExtension({
         const initialCollapsed = fresh
             ? false
             : !!node.properties["agsoft_widgets_collapsed"];
-        applyState(initialCollapsed, fresh ? 300 : previewExtra, null);
+        safe(
+            () => applyState(initialCollapsed, fresh ? 300 : previewExtra, null),
+            "initial state"
+        );
         // Восстановление состояния спойлера и высоты после загрузки workflow.
         // Restore spoiler state and height after the workflow is loaded.
         const origConfigure = node.onConfigure;
         node.onConfigure = function (info) {
             if (origConfigure) origConfigure.apply(this, arguments);
-            const st = !!(node.properties && node.properties["agsoft_widgets_collapsed"]);
+            const stFlag = !!(node.properties && node.properties["agsoft_widgets_collapsed"]);
             const h = Number(node.size && node.size[1]) || 0;
-            applyState(st, null, h);
+            safe(() => applyState(stFlag, null, h), "configure state");
         };
         const origOnResize = node.onResize;
         node.onResize = function (size) {
-            if (baseHeight == null) {
-                syncLayout(true);
-            }
-            previewExtra = Math.max(0, size[1] - (baseHeight || 0));
             if (origOnResize) {
                 origOnResize.apply(this, arguments);
             }
+            if (st.vueActive) {
+                safe(() => syncPreviewBox(st), "vue resize sync");
+                return;
+            }
+            if (baseHeight == null) {
+                safe(() => syncLayout(true), "resize base");
+            }
+            previewExtra = Math.max(0, size[1] - (baseHeight || 0));
             node.setDirtyCanvas(true, true);
         };
-        // Recalculate after all widgets are fully measured/restored.
-        // This fixes the preview shifting upward after adding a new widget.
-        // Пересчитываем после полного измерения/восстановления всех виджетов.
-        // Это фиксит смещение превью вверх после добавления нового виджета.
-        setTimeout(() => {
+        // Отрисовка ноды — признак Classic-рендерера для запасного определения.
+        // A node draw is the Classic-renderer signal for fallback detection.
+        const origDraw = node.onDrawForeground;
+        node.onDrawForeground = function (ctx) {
+            if (origDraw) origDraw.apply(this, arguments);
+            st.nodeDrawAt = Date.now();
+        };
+        const origRemoved = node.onRemoved;
+        node.onRemoved = function () {
+            safe(() => unwatchMode(st), "cleanup");
+            if (origRemoved) origRemoved.apply(this, arguments);
+        };
+        // Возврат в Classic: раскладка восстанавливается тем же механизмом.
+        // Returning to Classic: layout is restored by the same mechanism.
+        st.onClassicReturn = () => {
+            applyState(collapsed, previewExtra, null);
             syncLayout(true);
+        };
+        if (st.vueActive) {
+            safe(() => syncPreviewBox(st), "initial vue sync");
+        }
+        safe(() => watchMode(st), "mode watch");
+        setTimeout(() => {
+            if (st.vueActive) {
+                safe(() => syncPreviewBox(st), "deferred vue sync");
+            } else {
+                safe(() => syncLayout(true), "deferred sync");
+            }
             app.graph.setDirtyCanvas(true);
         }, 0);
     },
