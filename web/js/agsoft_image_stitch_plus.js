@@ -32,7 +32,9 @@ import { api } from "../../../scripts/api.js";
 console.log("[AGSoft Image Stitch Plus] JS extension loaded v09.26");
 
 const MAX_IMAGES = 50;
-const THUMB = 80;
+const THUMB_H = 84;
+const MIN_PANEL_H = 120;
+const DEFAULT_PANEL_H = 300;
 
 function agsoftToast(text, type) {
     try {
@@ -106,13 +108,13 @@ function agsoftUploadFiles(node, files, replaceIdx) {
 
 function agsoftMakeThumb(node, item, i) {
     const box = document.createElement("div");
-    box.style.cssText = "position:relative;width:" + THUMB + "px;height:" + THUMB + "px;flex:0 0 auto;cursor:grab;border:1px solid #555;border-radius:4px;overflow:hidden;";
+    box.style.cssText = "position:relative;display:inline-flex;align-items:center;justify-content:center;height:" + THUMB_H + "px;width:auto;min-width:56px;max-width:190px;flex:0 0 auto;cursor:grab;border:1px solid #555;border-radius:4px;overflow:hidden;background:#0d0f13;";
     box.draggable = true;
     box.dataset.idx = String(i);
     if (item.enabled === false) box.style.opacity = "0.35";
     const img = document.createElement("img");
     img.src = agsoftViewUrl(item);
-    img.style.cssText = "width:100%;height:100%;object-fit:cover;pointer-events:none;";
+    img.style.cssText = "height:100%;width:auto;max-width:100%;object-fit:contain;display:block;pointer-events:none;";
     box.appendChild(img);
     const badge = document.createElement("div");
     badge.textContent = String(i + 1);
@@ -176,15 +178,58 @@ app.registerExtension({
     async nodeCreated(node) {
         if (node.comfyClass !== "AGSoft_Image_Stitch_Plus") return;
         node.agsoftItems = [];
+        const VUE_MIN_H = 64;
+        let lastClassicDraw = 0;
+        let previewExtra = 0;
+        let baseHeight = null;
+        const isVueMode = () => {
+            if (lastClassicDraw > 0 && (Date.now() - lastClassicDraw < 1500)) return false;
+            if (app.ui && app.ui.settings && typeof app.ui.settings.getSettingValue === "function") {
+                try {
+                    const v = app.ui.settings.getSettingValue("Comfy.VueNodes.Enabled");
+                    if (typeof v === "boolean") return v;
+                } catch (e) {}
+            }
+            return !!wrap.closest("[data-testid], .lg-node, .graph-node, [class*='node']");
+        };
         const wrap = document.createElement("div");
-        wrap.style.cssText = "display:flex;gap:8px;width:100%;box-sizing:border-box;";
+        wrap.style.cssText = "display:flex;gap:8px;width:100%;height:100%;min-height:64px;flex:1 1 auto;box-sizing:border-box;overflow:hidden;";
         const zone = document.createElement("div");
         node.agsoftZone = zone;
-        zone.style.cssText = "flex:1 1 auto;min-height:280px;max-height:320px;overflow-y:auto;display:flex;flex-wrap:wrap;gap:6px;align-content:flex-start;border:1px dashed #666;border-radius:6px;padding:6px;box-sizing:border-box;background:rgba(255,255,255,0.03);";
+        zone.style.cssText = "flex:1 1 auto;min-height:0;overflow-y:auto;display:flex;flex-wrap:wrap;gap:6px;align-content:flex-start;border:1px dashed #666;border-radius:6px;padding:6px;box-sizing:border-box;background:rgba(255,255,255,0.03);";
+        const syncLayout = () => {
+            if (!isVueMode()) {
+                const h = MIN_PANEL_H + previewExtra;
+                zone.style.minHeight = "0";
+                zone.style.maxHeight = "none";
+                zone.style.height = "100%";
+                wrap.style.height = Math.max(MIN_PANEL_H - 12, h - 12) + "px";
+                ph.style.paddingTop = Math.max(20, Math.floor(h / 2) - 18) + "px";
+                return;
+            }
+            zone.style.height = "";
+            zone.style.minHeight = "0";
+            zone.style.maxHeight = "none";
+            ph.style.paddingTop = "36px";
+            let el = wrap.parentElement;
+            while (el && el !== document.body && el.children.length === 1) {
+                el.style.display = "flex";
+                el.style.flexDirection = "column";
+                el.style.flex = "1 1 auto";
+                el.style.height = "100%";
+                el.style.minHeight = "0";
+                el = el.parentElement;
+            }
+            if (el && el !== document.body) {
+                el.style.flex = "1 1 auto";
+                el.style.minHeight = "0";
+            }
+            wrap.style.height = "100%";
+        };
         const ph = document.createElement("div");
         node.agsoftPlaceholder = ph;
         ph.textContent = "Drag & drop images here (max 50) / Перетащите изображения сюда (до 50)";
-        ph.style.cssText = "width:100%;text-align:center;color:#888;font:11px monospace;padding-top:120px;pointer-events:none;";
+        ph.style.cssText = "width:100%;text-align:center;color:#888;font:11px monospace;padding-top:110px;pointer-events:none;";
         zone.appendChild(ph);
         const ctrl = document.createElement("div");
         ctrl.style.cssText = "flex:0 0 150px;display:flex;flex-direction:column;gap:6px;";
@@ -232,13 +277,50 @@ app.registerExtension({
         wrap.appendChild(zone);
         wrap.appendChild(ctrl);
         wrap.appendChild(fileInput);
-        const dw = node.addDOMWidget("agsoft_panel", "AGSOFT_PANEL", wrap);
+        const dw = node.addDOMWidget("agsoft_panel", "AGSOFT_PANEL", wrap, {
+            serialize: false,
+            hideOnZoom: false,
+            getHeight: () => (isVueMode() ? VUE_MIN_H : MIN_PANEL_H + previewExtra),
+            getMinHeight: () => (isVueMode() ? VUE_MIN_H : MIN_PANEL_H),
+            getMaxHeight: () => 4000,
+        });
         dw.value = "agsoft_panel";
-        dw.computeSize = (width) => [width, 340];
+        dw.computeSize = (width) => [width || 220, isVueMode() ? VUE_MIN_H : MIN_PANEL_H + previewExtra];
         node.widgets.splice(node.widgets.indexOf(dw), 1);
         node.widgets.unshift(dw);
         const jw = agsoftFindJsonWidget(node);
-        if (jw) { jw.hidden = true; jw.computeSize = () => [0, 0]; }
+        if (jw) { jw.hidden = true; jw.computeSize = () => [0, -4]; }
+
+        const origCompute = node.computeSize;
+        const origComputeSize = origCompute ? function (...args) { return origCompute.apply(node, args); } : null;
+        node.computeSize = function (...args) {
+            const s = origComputeSize ? origComputeSize(...args) : [this.size[0], this.size[1]];
+            if (Array.isArray(s) && !isVueMode()) {
+                s[1] = Math.max(0, s[1] - previewExtra);
+            }
+            return s;
+        };
+        const measureBase = () => {
+            previewExtra = 0;
+            const bs = node.computeSize ? node.computeSize() : [node.size[0], 0];
+            const b = Math.max(0, Number(bs && bs[1]) || 0);
+            baseHeight = b;
+            return b;
+        };
+        const syncClassicSize = (preserveUserHeight = true, initialExtra = 0) => {
+            if (isVueMode()) return;
+            const currentW = Math.max(420, Number(node.size && node.size[0]) || 420);
+            const currentH = Math.max(0, Number(node.size && node.size[1]) || 0);
+            const baseH = measureBase();
+            let targetH = currentH;
+            if (!preserveUserHeight || targetH < baseH) {
+                targetH = baseH + initialExtra;
+            }
+            previewExtra = Math.max(0, targetH - baseH);
+            node.setSize([currentW, targetH]);
+            syncLayout();
+            node.setDirtyCanvas(true, true);
+        };
         zone.addEventListener("dragover", (e) => { e.preventDefault(); zone.style.borderColor = "#7fd4ff"; });
         zone.addEventListener("dragleave", () => { zone.style.borderColor = "#666"; });
         zone.addEventListener("drop", (e) => {
@@ -252,6 +334,8 @@ app.registerExtension({
         // Canvas-level drop onto this node / Drop на ноду через canvas
         const origDraw = node.onDrawForeground;
         node.onDrawForeground = function (ctx) {
+            lastClassicDraw = Date.now();
+            syncLayout();
             if (origDraw) origDraw.apply(this, arguments);
             if (this.agsoftDragOver) {
                 ctx.save();
@@ -300,7 +384,39 @@ app.registerExtension({
             try { items = JSON.parse(w && w.value ? w.value : "[]"); } catch (err) { items = []; }
             this.agsoftItems = Array.isArray(items) ? items.slice(0, MAX_IMAGES) : [];
             agsoftRender(this);
+            if (!isVueMode()) {
+                syncClassicSize(true, 0);
+            } else {
+                syncLayout();
+            }
         };
+        const origOnResize = node.onResize;
+        node.onResize = function (size) {
+            if (origOnResize) origOnResize.apply(this, arguments);
+            if (isVueMode()) {
+                syncLayout();
+                return;
+            }
+            if (baseHeight == null) {
+                syncClassicSize(true, 0);
+            }
+            previewExtra = Math.max(0, (size ? size[1] : node.size[1]) - (baseHeight || 0));
+            syncLayout();
+            node.setDirtyCanvas(true, true);
+        };
+        const modeTimer = setInterval(() => {
+            syncLayout();
+        }, 500);
+        const origOnRemoved = node.onRemoved;
+        node.onRemoved = function () {
+            clearInterval(modeTimer);
+            if (origOnRemoved) origOnRemoved.apply(this, arguments);
+        };
+        syncClassicSize(false, 180);
         agsoftRender(node);
+        setTimeout(() => {
+            syncClassicSize(true, 180);
+            if (app.graph) app.graph.setDirtyCanvas(true);
+        }, 0);
     }
 });
