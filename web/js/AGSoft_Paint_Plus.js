@@ -95,15 +95,43 @@ app.registerExtension({
             return paintKey;
         };
 
+        const VUE_MIN_H = 64;
+        const isVueMode = () => {
+            if (app.ui && app.ui.settings && typeof app.ui.settings.getSettingValue === "function") {
+                try {
+                    const v = app.ui.settings.getSettingValue("Comfy.VueNodes.Enabled");
+                    if (typeof v === "boolean") return v;
+                } catch (e) {}
+            }
+            return !!container.closest("[data-testid], .lg-node, .graph-node, [class*='node']");
+        };
+
         const container = document.createElement("div");
-        container.style.cssText = "display:flex;flex-direction:column;gap:6px;padding:4px;" +
-            "box-sizing:border-box;width:100%;overflow:hidden;outline:none;";
+        container.style.cssText = "display:flex;flex-direction:column;flex:1 1 auto;gap:6px;padding:4px;" +
+            "box-sizing:border-box;width:100%;height:100%;min-height:64px;overflow:hidden;outline:none;";
         container.tabIndex = 0;
+
+        const syncVueBox = () => {
+            let el = container.parentElement;
+            while (el && el !== document.body && el.children.length === 1) {
+                el.style.display = "flex";
+                el.style.flexDirection = "column";
+                el.style.flex = "1 1 auto";
+                el.style.height = "100%";
+                el.style.minHeight = "0";
+                el = el.parentElement;
+            }
+            if (el && el !== document.body) {
+                el.style.flex = "1 1 auto";
+                el.style.minHeight = "0";
+            }
+            container.style.height = "100%";
+        };
 
         // Тулбар из двух рядов: ряд 2 (Undo и далее) всегда с новой строки.
         // Two-row toolbar: row 2 (Undo and further) always starts a new line.
         const toolbar = document.createElement("div");
-        toolbar.style.cssText = "display:flex;flex-direction:column;gap:4px;";
+        toolbar.style.cssText = "flex:none;display:flex;flex-direction:column;gap:4px;";
         container.appendChild(toolbar);
         const toolbarRow1 = document.createElement("div");
         toolbarRow1.style.cssText = "display:flex;flex-wrap:wrap;gap:4px;align-items:center;";
@@ -113,7 +141,7 @@ app.registerExtension({
         toolbar.appendChild(toolbarRow2);
 
         const canvasWrap = document.createElement("div");
-        canvasWrap.style.cssText = "position:relative;width:100%;box-sizing:border-box;" +
+        canvasWrap.style.cssText = "position:relative;flex:1 1 auto;min-height:0;width:100%;box-sizing:border-box;" +
             "border:1px solid var(--ags-accent,#555);border-radius:4px;overflow:hidden;" +
             "background:#FFFFFF;";
         container.appendChild(canvasWrap);
@@ -126,8 +154,41 @@ app.registerExtension({
         canvasWrap.appendChild(canvas);
         const ctx = canvas.getContext("2d", { willReadFrequently: true });
 
+        const fitCanvasAspect = () => {
+            const bg = (typeof canvasColorInput !== "undefined" && canvasColorInput && canvasColorInput.value)
+                ? canvasColorInput.value
+                : hexOr(cColorWidget?.value, "#FFFFFF");
+            canvas.style.background = bg;
+            if (!isVueMode()) {
+                canvas.style.left = "0";
+                canvas.style.top = "0";
+                canvas.style.right = "0";
+                canvas.style.bottom = "0";
+                canvas.style.transform = "";
+                canvas.style.width = "100%";
+                canvas.style.height = "100%";
+                canvasWrap.style.background = bg;
+                return;
+            }
+            const cw = Math.max(1, canvas.width || 1024);
+            const ch = Math.max(1, canvas.height || 1024);
+            const boxW = Math.max(1, canvasWrap.clientWidth);
+            const boxH = Math.max(1, canvasWrap.clientHeight);
+            const sc = Math.min(boxW / cw, boxH / ch);
+            const dw = Math.max(1, Math.round(cw * sc));
+            const dh = Math.max(1, Math.round(ch * sc));
+            canvasWrap.style.background = "#14161b";
+            canvas.style.right = "auto";
+            canvas.style.bottom = "auto";
+            canvas.style.left = "50%";
+            canvas.style.top = "50%";
+            canvas.style.transform = "translate(-50%, -50%)";
+            canvas.style.width = dw + "px";
+            canvas.style.height = dh + "px";
+        };
+
         const infoLine = document.createElement("div");
-        infoLine.style.cssText = "height:18px;line-height:18px;font:10px monospace;" +
+        infoLine.style.cssText = "flex:none;height:18px;line-height:18px;font:10px monospace;" +
             "color:var(--ags-text,#9ecbdd);white-space:nowrap;overflow:hidden;" +
             "text-overflow:ellipsis;width:100%;";
         container.appendChild(infoLine);
@@ -172,7 +233,9 @@ app.registerExtension({
         const fillShapes = () => Boolean(fillWidget?.value);
 
         const applyBg = () => {
-            canvasWrap.style.background = hexOr(cColorWidget?.value, "#FFFFFF");
+            const c = hexOr(cColorWidget?.value, "#FFFFFF");
+            canvas.style.background = c;
+            canvasWrap.style.background = isVueMode() ? "#14161b" : c;
         };
 
         const flashInfo = (text) => {
@@ -336,6 +399,13 @@ app.registerExtension({
         };
 
         const strictFit = () => {
+            if (isVueMode()) {
+                canvasWrap.style.height = "";
+                syncVueBox();
+                fitCanvasAspect();
+                updateInfo();
+                return;
+            }
             const nw = Math.max(MIN_W, Math.round(node.size?.[0] || INIT_W));
             node.size[0] = nw;
             const iw = container.clientWidth || (nw - 20);
@@ -931,12 +1001,20 @@ app.registerExtension({
         });
 
         domWidget = node.addDOMWidget("paint_canvas_widget", "custom_canvas", container, {
+            getHeight: () => {
+                if (isVueMode()) return VUE_MIN_H;
+                const iw = Math.max(120, (node.size?.[0] || INIT_W) - 20);
+                const tbH = toolbar.offsetHeight || 64;
+                return tbH + canvasDispH(iw) + INFO_H + 20;
+            },
+            getMinHeight: () => (isVueMode() ? VUE_MIN_H : 180),
             getValue: () => dataWidget.value,
             setValue: v => {
                 if (typeof v === "string" && v.indexOf("agsoft_paint_") === 0) restoreImage();
             }
         });
         domWidget.computeSize = function (width) {
+            if (isVueMode()) return [width || 0, VUE_MIN_H];
             const iw = Math.max(120, (width || (node.size?.[0] || INIT_W) - 20));
             const tbH = toolbar.offsetHeight || 64;
             return [width || 0, tbH + canvasDispH(iw) + INFO_H + 20];
@@ -963,10 +1041,33 @@ app.registerExtension({
             }, 60);
         };
 
+        const wrapRO = typeof ResizeObserver === "function"
+            ? new ResizeObserver(() => {
+                if (isVueMode()) fitCanvasAspect();
+            })
+            : null;
+        if (wrapRO) wrapRO.observe(canvasWrap);
+
+        const vueTimer = setInterval(() => {
+            if (isVueMode()) {
+                syncVueBox();
+                fitCanvasAspect();
+            }
+        }, 500);
+        const origOnRemoved = node.onRemoved;
+        node.onRemoved = function () {
+            clearInterval(vueTimer);
+            if (wrapRO) wrapRO.disconnect();
+            if (origOnRemoved) origOnRemoved.apply(this, arguments);
+        };
+
         if ((node.size?.[0] || 0) < INIT_W) node.size[0] = INIT_W;
         applyBg();
         resizeCanvases();
         setActive(brushBtn);
+        if (isVueMode() && (node.size?.[1] || 0) < 480) {
+            node.setSize([Math.max(INIT_W, node.size?.[0] || INIT_W), 560]);
+        }
         strictFit();
         restoreImage();
         setTimeout(() => strictFit(), 0);
