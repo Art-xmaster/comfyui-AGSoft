@@ -33,6 +33,51 @@ const TRANSCODE_EXT = ["mkv", "avi", "ts", "m2ts", "vob", "flv", "wmv", "mpg", "
 const MIN_PREVIEW_H = 162;
 const SEEK_H = 44;
 
+const VUE_MIN_H = 64;
+
+function vueNodesSetting() {
+    if (!app.ui || !app.ui.settings || typeof app.ui.settings.getSettingValue !== "function") {
+        return null;
+    }
+    try {
+        const v = app.ui.settings.getSettingValue("Comfy.VueNodes.Enabled");
+        return typeof v === "boolean" ? v : null;
+    } catch (e) {
+        return null;
+    }
+}
+
+function isVueNode(wrap, fallback) {
+    const setting = vueNodesSetting();
+    if (typeof setting === "boolean") return setting;
+    if (wrap && wrap.closest("[data-testid], .lg-node, .graph-node, [class*='node']")) {
+        return true;
+    }
+    return !!fallback;
+}
+
+function syncPreviewBox(wrap, vueMode) {
+    if (!wrap) return;
+    if (vueMode) {
+        let el = wrap.parentElement;
+        while (el && el !== document.body && el.children.length === 1) {
+            el.style.display = "flex";
+            el.style.flexDirection = "column";
+            el.style.flex = "1 1 auto";
+            el.style.height = "100%";
+            el.style.minHeight = "0";
+            el = el.parentElement;
+        }
+        if (el && el !== document.body) {
+            el.style.flex = "1 1 auto";
+            el.style.minHeight = "0";
+        }
+        wrap.style.height = "100%";
+        return;
+    }
+    wrap.style.height = "100%";
+}
+
 const fmtSize = (b) => {
     if (!b) return "";
     if (b > 1024 * 1024 * 1024) return (b / 1024 / 1024 / 1024).toFixed(2) + " GB";
@@ -172,9 +217,11 @@ app.registerExtension({
         Object.assign(wrap.style, {
             width: "100%",
             height: "100%",
+            minHeight: `${VUE_MIN_H}px`,
             overflow: "hidden",
             display: "flex",
             flexDirection: "column",
+            flex: "1 1 auto",
         });
         const topBar = document.createElement("div");
         Object.assign(topBar.style, {
@@ -303,6 +350,12 @@ app.registerExtension({
         // ------------------------------------------------------------------
         // Resize: keep the user's size / Ресайз: держим размер пользователя
         // ------------------------------------------------------------------
+        let vueMode = vueNodesSetting() === true;
+        const refreshVueMode = () => {
+            vueMode = isVueNode(wrap, vueMode);
+            if (vueMode) syncPreviewBox(wrap, true);
+            return vueMode;
+        };
         const measureBase = () => {
             previewExtra = 0;
             const bs = node.computeSize ? node.computeSize() : [node.size[0], 0];
@@ -310,6 +363,10 @@ app.registerExtension({
             return baseHeight;
         };
         const syncLayout = (preserveUserHeight = true) => {
+            if (refreshVueMode()) {
+                syncPreviewBox(wrap, true);
+                return;
+            }
             const currentW = Math.max(220, Number(node.size && node.size[0]) || 220);
             const currentH = Math.max(0, Number(node.size && node.size[1]) || 0);
             const baseH = measureBase();
@@ -322,6 +379,8 @@ app.registerExtension({
         previewWidget = node.addDOMWidget("agsoft_load_preview", "div", wrap, {
             serialize: true,
             hideOnZoom: false,
+            getHeight: () => (vueMode ? VUE_MIN_H : MIN_PREVIEW_H + (liveMode ? SEEK_H : 0) + previewExtra),
+            getMinHeight: () => (vueMode ? VUE_MIN_H : MIN_PREVIEW_H),
             getValue() {
                 return previewWidget._saved || null;
             },
@@ -332,7 +391,7 @@ app.registerExtension({
             },
         });
         previewWidget.computeSize = function (width) {
-            return [width || 200, MIN_PREVIEW_H + (liveMode ? SEEK_H : 0) + previewExtra];
+            return [width || 200, vueMode ? VUE_MIN_H : MIN_PREVIEW_H + (liveMode ? SEEK_H : 0) + previewExtra];
         };
         const origCompute = node.computeSize;
         const origComputeSize = origCompute
@@ -342,7 +401,7 @@ app.registerExtension({
             : null;
         node.computeSize = function (...args) {
             const s = origComputeSize ? origComputeSize(...args) : [this.size[0], this.size[1]];
-            if (Array.isArray(s)) s[1] = Math.max(0, s[1] - previewExtra);
+            if (Array.isArray(s) && !vueMode) s[1] = Math.max(0, s[1] - previewExtra);
             return s;
         };
         // ------------------------------------------------------------------
@@ -630,6 +689,10 @@ app.registerExtension({
         node.onConfigure = function (info) {
             if (origConfigure) origConfigure.apply(this, arguments);
             if (!previewWidget._saved) updateFromWidgets();
+            if (refreshVueMode()) {
+                syncPreviewBox(wrap, true);
+                return;
+            }
             const h = Number(node.size && node.size[1]) || 0;
             const baseH = measureBase();
             previewExtra = Math.max(0, h - baseH);
@@ -638,10 +701,22 @@ app.registerExtension({
         };
         const origOnResize = node.onResize;
         node.onResize = function (size) {
+            if (origOnResize) origOnResize.apply(this, arguments);
+            if (refreshVueMode()) {
+                syncPreviewBox(wrap, true);
+                return;
+            }
             if (baseHeight == null) syncLayout(true);
             previewExtra = Math.max(0, size[1] - (baseHeight || 0));
-            if (origOnResize) origOnResize.apply(this, arguments);
             node.setDirtyCanvas(true, true);
+        };
+        const vueTimer = setInterval(() => {
+            if (refreshVueMode()) syncPreviewBox(wrap, true);
+        }, 500);
+        const origRemoved = node.onRemoved;
+        node.onRemoved = function () {
+            clearInterval(vueTimer);
+            if (origRemoved) origRemoved.apply(this, arguments);
         };
         if (combo) {
             const oldCb = combo.callback;
@@ -660,6 +735,7 @@ app.registerExtension({
         }
         bindCanvasDrag();
         updateFromWidgets();
+        refreshVueMode();
         const fresh = !(node.properties &&
             Object.prototype.hasOwnProperty.call(node.properties, "agsoft_load_sized"));
         if (fresh) {
