@@ -60,10 +60,10 @@ function injectStyles() {
     stylesInjected = true;
     const st = document.createElement("style");
     st.textContent = `
-.agc-wrap{box-sizing:border-box;width:100%;padding:8px;display:flex;flex-direction:column;gap:8px;
+.agc-wrap{box-sizing:border-box;width:100%;height:100%;min-height:64px;padding:8px;display:flex;flex-direction:column;flex:1 1 auto;gap:8px;
 font:12px/1.35 system-ui,sans-serif;color:#ccc;user-select:none;-webkit-user-select:none;overflow:hidden;}
 .agc-wrap *{box-sizing:border-box;}
-.agc-stage{position:relative;flex:1 1 auto;min-height:${MIN_STAGE_H}px;background:#141414;
+.agc-stage{position:relative;flex:1 1 auto;min-height:0;background:#141414;
 border:1px solid #333;border-radius:6px;overflow:hidden;}
 .agc-stage canvas{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none;
 cursor:crosshair;}
@@ -249,6 +249,34 @@ app.registerExtension({
         // === RESPONSIVE HEIGHT / АДАПТИВНАЯ ВЫСОТА ===
         let previewWidget = null;
         let currentH = MIN_WIDGET_H + 180;
+        const VUE_MIN_H = 64;
+
+        function isVueMode() {
+            if (app.ui && app.ui.settings && typeof app.ui.settings.getSettingValue === "function") {
+                try {
+                    const v = app.ui.settings.getSettingValue("Comfy.VueNodes.Enabled");
+                    if (typeof v === "boolean") return v;
+                } catch (e) { /* ignore */ }
+            }
+            return !!wrap.closest("[data-testid], .lg-node, .graph-node, [class*='node']");
+        }
+
+        function syncVueBox() {
+            let el = wrap.parentElement;
+            while (el && el !== document.body && el.children.length === 1) {
+                el.style.display = "flex";
+                el.style.flexDirection = "column";
+                el.style.flex = "1 1 auto";
+                el.style.height = "100%";
+                el.style.minHeight = "0";
+                el = el.parentElement;
+            }
+            if (el && el !== document.body) {
+                el.style.flex = "1 1 auto";
+                el.style.minHeight = "0";
+            }
+            wrap.style.height = "100%";
+        }
 
         function estimateTop() {
             let y = node.widgets_start_y || 30;
@@ -263,19 +291,14 @@ app.registerExtension({
             if (previewWidget && typeof previewWidget.last_y === "number" && previewWidget.last_y > 0) {
                 return previewWidget.last_y;
             }
-            // Vue (Nodes 2.0): measure real offset inside the node DOM root.
-            // Vue (Nodes 2.0): замеряем реальное смещение внутри DOM-корня ноды.
-            const root = wrap.closest(".lg-node") || wrap.closest("[data-node-id]");
-            if (root) {
-                const scale = (app.canvas && app.canvas.ds && app.canvas.ds.scale) || 1;
-                const dr = wrap.getBoundingClientRect();
-                const nr = root.getBoundingClientRect();
-                if (nr.height > 0 && scale > 0) return (dr.top - nr.top) / scale;
-            }
             return estimateTop();
         }
         function applyLayout() {
             if (node.flags && node.flags.collapsed) return;
+            if (isVueMode()) {
+                syncVueBox();
+                return;
+            }
             const avail = Math.max(MIN_WIDGET_H, Math.round(node.size[1] - widgetTop() - 6));
             if (Math.abs(avail - currentH) > 1) {
                 currentH = avail;
@@ -589,26 +612,30 @@ app.registerExtension({
         window.addEventListener("drop", onDropW, true);
 
         // === REGISTER WIDGET + SIZE HOOKS / РЕГИСТРАЦИЯ ВИДЖЕТА + ХУКИ РАЗМЕРА ===
-        wrap.style.height = currentH + "px";
+        wrap.style.height = isVueMode() ? "100%" : (currentH + "px");
         previewWidget = node.addDOMWidget("agsoft_preview", "preview", wrap, {
             getValue: () => "",
             setValue: () => {},
-            getMinHeight: () => MIN_WIDGET_H,
+            getHeight: () => (isVueMode() ? VUE_MIN_H : currentH),
+            getMinHeight: () => (isVueMode() ? VUE_MIN_H : MIN_WIDGET_H),
             getMaxHeight: () => 4096,
             hideOnZoom: false,
         });
-        previewWidget.computeSize = function (width) { return [width, currentH]; };
+        previewWidget.computeSize = function (width) {
+            return [width, isVueMode() ? VUE_MIN_H : currentH];
+        };
 
         const origCompute = node.computeSize;
         node.computeSize = function () {
-            // Min size uses the minimal widget height so the node can shrink.
-            // Минимальный размер считает виджет на минимальной высоте (нода сжимается).
+            const vue = isVueMode();
             const saved = currentH;
-            currentH = MIN_WIDGET_H;
+            currentH = vue ? VUE_MIN_H : MIN_WIDGET_H;
             const s = origCompute ? origCompute.apply(this, arguments) : [node.size[0], 640];
             currentH = saved;
             s[0] = Math.max(s[0], 380);
-            s[1] = Math.max(s[1], estimateTop() + MIN_WIDGET_H + 8);
+            if (!vue) {
+                s[1] = Math.max(s[1], estimateTop() + MIN_WIDGET_H + 8);
+            }
             return s;
         };
         const origResize = node.onResize;
