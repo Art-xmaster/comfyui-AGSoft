@@ -61,7 +61,7 @@ AGSoft_Load_Image_Mask_Resize.js
     9) Drag&drop from the file manager, desktop and Assets panel; server
        state is applied only when the source key matches.
 Автор / Author: AGSoft
-Дата / Date: 18.11.2026
+Дата / Date: 06.12.2026
 ==============================================================================
 */
 
@@ -791,16 +791,34 @@ function persistUserSize(node) {
 function syncPreviewBox(node) {
     const state = node._agsoft;
     if (!state || !state.panelEl) return;
-    // В Vue размер задаёт рендерер, в обычном режиме — мы.
-    // In Vue the renderer sets the size, in legacy mode we do.
-    state.panelEl.style.height = state.vueMode ? "100%" : `${panelHeight(node)}px`;
+    if (state.vueMode) {
+        let el = state.panelEl.parentElement;
+        while (el && el !== document.body && el.children.length === 1) {
+            el.style.display = "flex";
+            el.style.flexDirection = "column";
+            el.style.flex = "1 1 auto";
+            el.style.height = "100%";
+            el.style.minHeight = "0";
+            el = el.parentElement;
+        }
+        if (el && el !== document.body) {
+            el.style.flex = "1 1 auto";
+            el.style.minHeight = "0";
+        }
+        state.panelEl.style.height = "100%";
+        return;
+    }
+    state.panelEl.style.height = `${panelHeight(node)}px`;
 }
 
 function layoutPreviewCanvas(node) {
     const state = node._agsoft;
     if (!state || !state.canvasEl || !state.frame || !state.previewEl) return;
     const boxW = Math.max((state.previewEl.clientWidth || node.size[0] - 24) - PREVIEW_PADDING, 1);
-    const boxH = Math.max((state.previewEl.clientHeight || previewAreaHeight(node)) - PREVIEW_PADDING, 1);
+    const fallbackH = state.panelEl && state.panelEl.clientHeight > STATUS_HEIGHT + PANEL_GAP
+        ? state.panelEl.clientHeight - STATUS_HEIGHT - PANEL_GAP
+        : previewAreaHeight(node);
+    const boxH = Math.max((state.previewEl.clientHeight || fallbackH) - PREVIEW_PADDING, 1);
     const scale = Math.min(boxW / state.frame.w, boxH / state.frame.h);
     const flip = String(widgetValue(node, "flip_mode") || "none");
     const fx = flip === "horizontal" ? -1 : 1;
@@ -896,7 +914,7 @@ function watchPanelSize(node) {
         // While the size is restored, a measurement must not overwrite it.
         if (!current.ready) return;
         const measured = current.panelEl.clientHeight;
-        if (measured > panelHeight(node) + 6) {
+        if (!current.vueMode && measured > panelHeight(node) + 6) {
             current.panelH = Math.max(MIN_PANEL_H, measured);
             persistPanelHeight(node);
             persistUserSize(node);
@@ -2008,7 +2026,7 @@ function createPanel(node) {
     const widget = node.addDOMWidget("agsoft_panel", "agsoft_panel", panel, {
         serialize: false,
         hideOnZoom: false,
-        getHeight: () => panelHeight(node),
+        getHeight: () => (state.vueMode ? MIN_PANEL_H : panelHeight(node)),
         getMinHeight: () => MIN_PANEL_H,
         getValue: () => "",
         setValue: () => {},
@@ -2016,7 +2034,7 @@ function createPanel(node) {
     widget.serialize = false;
     widget._agsoftAlwaysVisible = true;
     widget._agsoftVisible = true;
-    widget.computeSize = (width) => [width, panelHeight(node)];
+    widget.computeSize = (width) => [width, state.vueMode ? MIN_PANEL_H : panelHeight(node)];
 
     state.panelEl = panel;
     state.panelWidget = widget;
@@ -2092,10 +2110,8 @@ function hookNode(node) {
         const state = node._agsoft;
         const base = baseSize(node);
         const width = Math.max(base[0], MIN_NODE_WIDTH);
-        // В Vue отдаём честную высоту контента, иначе появится пустая полоса.
-        // In Vue report honest content height, otherwise an empty band appears.
         if (state && state.vueMode) {
-            return [width, base[1] + panelHeight(node)];
+            return [width, base[1] + MIN_PANEL_H];
         }
         // Минимум не зависит от текущего размера: ноду можно сжимать обратно.
         // The minimum is size-independent: the node can be shrunk back.
@@ -2117,12 +2133,7 @@ function hookNode(node) {
         const height = num(size && size[1], num(node.size[1], 0));
         const base = baseSize(node)[1];
         if (state.vueMode) {
-            const previous = num(state.lastHeight, height);
-            const delta = height - previous;
-            if (Math.abs(delta) > 0.5) {
-                state.panelH = Math.max(MIN_PANEL_H, panelHeight(node) + delta);
-            }
-            state.lastHeight = base + panelHeight(node);
+            state.lastHeight = height;
         } else {
             state.panelH = Math.max(MIN_PANEL_H, height - base - PREVIEW_BOTTOM_GAP);
             state.lastHeight = height;
@@ -2353,13 +2364,15 @@ app.registerExtension({
                 const state = node._agsoft;
                 if (!state) return;
                 const setting = vueNodesSetting();
-                const vue = setting !== null ? setting : (now - state.canvasAt) > VUE_SILENCE_MS;
+                const inVueDom = !!(state.panelEl && state.panelEl.closest("[data-testid], .lg-node, .graph-node, [class*='node']"));
+                const vue = setting !== null ? setting : (inVueDom || (now - state.canvasAt) > VUE_SILENCE_MS);
                 setVueMode(node, vue);
                 // В Vue canvas-хуки молчат: слежение за источником живёт здесь.
                 // In Vue the canvas hooks stay silent: source watching lives here.
                 if (state.vueMode) {
                     suppressCorePreview(node);
                     watchSourceChange(node);
+                    syncPreviewBox(node);
                     layoutPreviewCanvas(node);
                 }
             },
