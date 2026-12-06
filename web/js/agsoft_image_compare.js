@@ -371,8 +371,26 @@ function bottomGap(node) { return node.__ag.vueMode ? 0 : BOTTOM_GAP; }
 function syncPreviewBox(node) {
     const st = node.__ag;
     if (!st || !st.panelEl) return;
-    st.panelEl.style.height = st.vueMode ? "100%" : `${panelHeight(node)}px`;
+    if (st.vueMode) {
+        let el = st.panelEl.parentElement;
+        while (el && el !== document.body && el.children.length === 1) {
+            el.style.display = "flex";
+            el.style.flexDirection = "column";
+            el.style.flex = "1 1 auto";
+            el.style.height = "100%";
+            el.style.minHeight = "0";
+            el = el.parentElement;
+        }
+        if (el && el !== document.body) {
+            el.style.flex = "1 1 auto";
+            el.style.minHeight = "0";
+        }
+        st.panelEl.style.height = "100%";
+        return;
+    }
+    st.panelEl.style.height = `${panelHeight(node)}px`;
 }
+
 function persistUserSize(node) {
     const st = node.__ag;
     if (!st || !st.ready || !node.properties) return;
@@ -784,13 +802,13 @@ function createPanel(node) {
     const widget = node.addDOMWidget("agsoft_panel", "agsoft_panel", panel, {
         serialize: false,
         hideOnZoom: false,
-        getHeight: () => panelHeight(node),
+        getHeight: () => (st.vueMode ? MIN_PANEL_H : panelHeight(node)),
         getMinHeight: () => MIN_PANEL_H,
         getValue: () => "",
         setValue: () => {},
     });
     widget.serialize = false;
-    widget.computeSize = (width) => [width, panelHeight(node)];
+    widget.computeSize = (width) => [width, st.vueMode ? MIN_PANEL_H : panelHeight(node)];
     st.panelEl = panel;
     st.previewEl = preview;
     st.panelWidget = widget;
@@ -857,7 +875,7 @@ function hookNode(node) {
     node.computeSize = function (out) {
         const base = baseSize(node);
         const width = Math.max(base[0], MIN_NODE_WIDTH);
-        if (st.vueMode) return [width, base[1] + panelHeight(node)];
+        if (st.vueMode) return [width, base[1] + MIN_PANEL_H];
         return [width, base[1] + MIN_PANEL_H + BOTTOM_GAP];
     };
     const baseDraw = node.onDrawForeground;
@@ -871,10 +889,7 @@ function hookNode(node) {
         const height = num(size && size[1], num(node.size[1], 0));
         const base = baseSize(node)[1];
         if (st.vueMode) {
-            const prev = num(st.lastHeight, height);
-            const delta = height - prev;
-            if (Math.abs(delta) > 0.5) st.panelH = Math.max(MIN_PANEL_H, panelHeight(node) + delta);
-            st.lastHeight = base + panelHeight(node);
+            st.lastHeight = height;
         } else {
             st.panelH = Math.max(MIN_PANEL_H, height - base - BOTTOM_GAP);
             st.lastHeight = height;
@@ -953,8 +968,10 @@ function attach(node) {
     st.controller = {
         check(now) {
             const setting = vueNodesSetting();
-            const vue = setting !== null ? setting : (now - st.canvasAt) > VUE_SILENCE_MS;
+            const inVueDom = !!(st.panelEl && st.panelEl.closest("[data-testid], .lg-node, .graph-node, [class*='node']"));
+            const vue = setting !== null ? setting : (inVueDom || (now - st.canvasAt) > VUE_SILENCE_MS);
             safe(() => setVueMode(node, vue), "mode");
+            if (st.vueMode) safe(() => syncPreviewBox(node), "tick sync box");
             safe(() => applyVisibility(node), "tick visibility");
         },
     };
