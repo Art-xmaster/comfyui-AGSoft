@@ -3,9 +3,9 @@
 AGSoft_H3_Ref2V_Movie_Scene.js
 ==============================================================================
 Нода / Node: 🎬AGSoft H3 Ref2V Movie Scene
-Версия / Version: v12.10
+Версия / Version: v12.11
 Автор / Author: AGSoft
-Дата / Date: 10.12.2026
+Дата / Date: 11.12.2026
 ------------------------------------------------------------------------------
 Описание / Description:
 EN:
@@ -19,7 +19,8 @@ EN:
  still shows the true inherited value by walking the chain_base link back to the
  scene that owns the decision. The geiru tail is only counted when ANOTHER SCENE
  reads this node's latent, mirroring the backend: an upscaler is not a
- continuation. Mode rules are ANDed with bus rules, sockets are rebuilt without
+ continuation. color_strength sits next to color_stabilize and hides when the
+ mode is off. Mode rules are ANDed with bus rules, sockets are rebuilt without
  ever dropping a linked one, and widget hiding uses four independent channels.
 RU:
  Фронтенд-слой ноды сцены фильма. Инфострока живёт в панели фиксированной
@@ -32,12 +33,15 @@ RU:
  на звеньях; инфострока всё равно показывает настоящее унаследованное значение,
  доходя по линку chain_base до сцены-владельца решения. Geiru-хвост учитывается
  только когда латент этой ноды читает ДРУГАЯ СЦЕНА, как в бэкенде: апскейлер
- продолжением не является. Правила режима комбинируются с правилами шин через
+ продолжением не является. color_strength стоит рядом с color_stabilize и
+ скрывается при режиме off. Правила режима комбинируются с правилами шин через
  И, сокеты пересобираются без потери подключённых, скрытие виджетов — четыре
  независимых канала.
 Возможности / Features:
 ⚡ Continuation means another SCENE: the info line matches the backend exactly
  Продолжение — другая СЦЕНА: инфострока совпадает с бэкендом кадр в кадр
+⚡ color_strength hides when color_stabilize is off; both read together
+ color_strength скрыт при color_stabilize = off; режим и сила читаются вместе
 ⚡ geiru_drop visible on scene 1, inherited value still shown on links
  geiru_drop виден на сцене 1, унаследованное значение видно и на звеньях
 ⚡ Seed is never hidden: it stays per-scene even with chain_advanced linked
@@ -50,11 +54,10 @@ RU:
  Безопасные сокеты: подключённые живут, индексы не съезжают
 ⚡ Four hiding channels, unconditional reapply, linked widgets never hidden
  Четыре канала скрытия, безусловное переприменение, линкованные не скрываются
-==============================================================================
 */
 import { app } from "../../../scripts/app.js";
 
-console.log("[AGSoft H3 Ref2V Movie Scene] JS extension loaded v12.10 (continuation = another scene)");
+console.log("[AGSoft H3 Ref2V Movie Scene] JS extension loaded v12.11 (color_strength hide when off)");
 
 const NODE_ID = "AGSoftH3Ref2VMovieScene";
 const MAX_GUIDES = 8;
@@ -86,7 +89,7 @@ const HOOK_NAMES = ["mode", "preset", "invert_orientation", "custom_width", "cus
                     "megapixels_value", "aspect_ratio", "frame_count_source", "length_seconds",
                     "frame_count", "number_of_guides", "position_mode", "hold_mode",
                     "overlap_frames", "geiru_drop", "audio_mode", "sound_release_ms", "fps",
-                    "color_stabilize", "refs_policy"];
+                    "color_stabilize", "color_strength", "refs_policy"];
 
 const controllers = new Set();
 let lastClassicDraw = 0;
@@ -289,6 +292,9 @@ function visibilityRules(node) {
     // The seed is per-scene: the bus does not carry it, so it stays visible.
     rules.seed = true;
     rules.ref_image_size = !refsLinked;
+    // Сила подтяжки нужна только когда цвет вообще корректируется.
+    // The pull strength matters only when colour is corrected at all.
+    rules.color_strength = String(wval(node, "color_stabilize", "seam")) !== "off";
     const hasPrev = inputLinked(node, "chain_latent") || inputLinked(node, "latent");
     const hold = String(wval(node, "hold_mode", "masked"));
     const carryOn = hasPrev && hold !== "last_frame";
