@@ -53,7 +53,7 @@
 #   IS_CHANGED for proper caching, VALIDATE_INPUTS for validation.
 #
 # Автор / Author: AGSoft
-# Дата / Date: 16.08.2026
+# Дата / Date: 10.12.2026
 # ==============================================================================
 
 import os
@@ -81,7 +81,7 @@ except ImportError:
 
 # Маркер версии: если этой строки нет в консоли после старта — файл не применился.
 # Version marker: if this line is not in console after startup — file was not applied.
-# print("[AGSoft Load Audio] v16.10 loaded (preview + drag&drop)")
+# print("[AGSoft Load Audio] v10.12 loaded (preview + drag&drop)")
 
 
 def _list_audio_files():
@@ -213,7 +213,6 @@ class AGSoftLoadAudio:
                 "audio": (
                     audio_files,
                     {
-                        "audio_upload": True,
                         "tooltip": (
                             "Select / upload an audio file from the input directory.  "
                             "Used when no external audio and no custom path are set.  "
