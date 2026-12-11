@@ -82,19 +82,21 @@
 //   из воркфлоу.
 //
 // Author: AGSoft
-// Date: 23.11.2026
+// Date: 11.12.2026
 // ==============================================================================
 
 
 import { app } from "../../../scripts/app.js";
 import { api } from "../../../scripts/api.js";
 
-console.log("[AGSoft Video Concatenate] JS extension loaded v11.23 " +
+console.log("[AGSoft Video Concatenate] JS extension loaded v12.11 " +
     "(Video Save-style preview, footer, spoiler, stable user size)");
 
 const CLIP_MAX = 10;
 const CLASSES = new Set(["AGSoftVideoConcatenate", "AGSoftVideoConcatenatePlus"]);
 const MIN_PREVIEW_H = 120;
+const VUE_MIN_H = 64;
+const MIN_NODE_WIDTH = 220;
 
 const showToast = (msg, isError) => {
     const t = document.createElement("div");
@@ -192,7 +194,44 @@ const nodeAtEvent = (e) => {
 
 let lastDropAt = 0;
 
+async function handleVideoDrop(node, e) {
+    const now = Date.now();
+    if (now - lastDropAt < 600) return false;
+    const file = e.dataTransfer?.files?.[0];
+    if (!file || !file.type.startsWith("video/")) return false;
+    e.preventDefault();
+    e.stopPropagation();
+    lastDropAt = now;
+    node._agsDragOver = false;
+    const ui = node._agsUI;
+    if (ui) ui.foot.textContent = "Uploading… / Загрузка…";
+    try {
+        const fd = new FormData();
+        fd.append("image", file);
+        const resp = await fetch(api.apiURL("/upload/image"), {
+            method: "POST",
+            body: fd,
+        });
+        const data = await resp.json();
+        const countW = node.widgets?.find((w) => w.name === "inputs_count");
+        const count = parseInt(countW?.value ?? "2", 10) || 2;
+        const rel = data.subfolder ? `${data.subfolder}/${data.name}` : data.name;
+        for (let i = 1; i <= count; i++) {
+            const w = clipWidget(node, i);
+            if (w && !String(w.value || "").trim() && !socketLinked(node, i)) {
+                w.value = rel;
+                break;
+            }
+        }
+        if (ui) ui.foot.textContent = `Loaded / Загружено: ${rel}`;
+    } catch (err) {
+        if (ui) ui.foot.textContent = "Upload error: " + err.message;
+    }
+    return true;
+}
+
 app.registerExtension({
+
     name: "AGSoft.VideoConcatenate",
     setup() {
         api.addEventListener("agsoft_concat_progress", (ev) => {
@@ -218,42 +257,12 @@ app.registerExtension({
             app.canvas.setDirty(true, true);
         });
         canvasEl.addEventListener("drop", async (e) => {
-            const now = Date.now();
-            if (now - lastDropAt < 600) return;
             const node = nodeAtEvent(e);
             if (!node) return;
-            const file = e.dataTransfer?.files?.[0];
-            if (!file || !file.type.startsWith("video/")) return;
-            e.preventDefault();
-            e.stopPropagation();
-            lastDropAt = now;
-            node._agsDragOver = false;
-            const ui = node._agsUI;
-            if (ui) ui.foot.textContent = "Uploading… / Загрузка…";
-            try {
-                const fd = new FormData();
-                fd.append("image", file);
-                const resp = await fetch(api.apiURL("/upload/image"), {
-                    method: "POST",
-                    body: fd,
-                });
-                const data = await resp.json();
-                const countW = node.widgets?.find((w) => w.name === "inputs_count");
-                const count = parseInt(countW?.value ?? "2", 10) || 2;
-                const rel = data.subfolder ? `${data.subfolder}/${data.name}` : data.name;
-                for (let i = 1; i <= count; i++) {
-                    const w = clipWidget(node, i);
-                    if (w && !String(w.value || "").trim() && !socketLinked(node, i)) {
-                        w.value = rel;
-                        break;
-                    }
-                }
-                if (ui) ui.foot.textContent = `Loaded / Загружено: ${rel}`;
-            } catch (err) {
-                if (ui) ui.foot.textContent = "Upload error: " + err.message;
-            }
+            await handleVideoDrop(node, e);
         });
     },
+
     async nodeCreated(node) {
         if (!CLASSES.has(node.comfyClass)) return;
         // ------------------------------------------------------------------
@@ -265,10 +274,42 @@ app.registerExtension({
         Object.assign(wrap.style, {
             width: "100%",
             height: "100%",
+            minHeight: `${MIN_PREVIEW_H}px`,
+            boxSizing: "border-box",
             overflow: "hidden",
             display: "flex",
             flexDirection: "column",
+            flex: "1 1 auto",
         });
+
+        let lastClassicDraw = 0;
+        const isVueMode = () => {
+            if (lastClassicDraw > 0 && (Date.now() - lastClassicDraw < 1500)) return false;
+            if (app.ui && app.ui.settings && typeof app.ui.settings.getSettingValue === "function") {
+                try {
+                    const v = app.ui.settings.getSettingValue("Comfy.VueNodes.Enabled");
+                    if (typeof v === "boolean") return v;
+                } catch (e) {}
+            }
+            return !!(wrap && wrap.closest("[data-testid], .lg-node, .graph-node, [class*='node']"));
+        };
+
+        wrap.addEventListener("dragover", (e) => {
+            if (!isVueMode()) return;
+            e.preventDefault();
+            e.stopPropagation();
+            wrap.style.outline = "2px dashed #7fd4ff";
+            wrap.style.outlineOffset = "-2px";
+        });
+        wrap.addEventListener("dragleave", () => {
+            wrap.style.outline = "";
+        });
+        wrap.addEventListener("drop", async (e) => {
+            wrap.style.outline = "";
+            if (!isVueMode()) return;
+            await handleVideoDrop(node, e);
+        });
+
         const topBar = document.createElement("div");
         Object.assign(topBar.style, {
             flex: "none",
@@ -405,9 +446,14 @@ app.registerExtension({
             prog.style.display = "none";
             fill.style.width = "0%";
         };
+        let previewExtra = 0;
+        let baseHeight = null;
         previewWidget = node.addDOMWidget("agsoft_concat_preview", "div", wrap, {
             serialize: true,
             hideOnZoom: false,
+            getHeight: () => (isVueMode() ? VUE_MIN_H : MIN_PREVIEW_H + previewExtra),
+            getMinHeight: () => (isVueMode() ? VUE_MIN_H : MIN_PREVIEW_H),
+            getMaxHeight: () => 4000,
             getValue() {
                 return previewWidget._saved || null;
             },
@@ -417,6 +463,7 @@ app.registerExtension({
                 else if (v) foot.textContent = footerText(v);
             },
         });
+
         // ------------------------------------------------------------------
         // Save button: temp -> output copy / Кнопка Save: копия temp -> output
         // ------------------------------------------------------------------
@@ -456,6 +503,26 @@ app.registerExtension({
         // ------------------------------------------------------------------
         // Spoiler: collapse settings widgets / Спойлер: сворачивание настроек
         // ------------------------------------------------------------------
+        const hideSingleWidget = (w, hide) => {
+            if (!Object.prototype.hasOwnProperty.call(w, "_agsOrigComputeSize")) {
+                w._agsOrigComputeSize = w.computeSize || null;
+            }
+            w.hidden = hide;
+            w.y = hide ? -9999 : 0;
+            if (hide) {
+                w.computeSize = () => [0, -4];
+            } else if (w._agsOrigComputeSize) {
+                w.computeSize = w._agsOrigComputeSize;
+            } else {
+                delete w.computeSize;
+            }
+        };
+        const enforceHiddenClips = () => {
+            for (let i = 1; i <= CLIP_MAX; i++) {
+                const w = clipWidget(node, i);
+                if (w) hideSingleWidget(w, true);
+            }
+        };
         const collapsible = (node.widgets || [])
             .filter((w) => w !== previewWidget && !/^clip_\d+_path$/.test(w.name))
             .map((w) => w.name);
@@ -464,13 +531,11 @@ app.registerExtension({
             for (const w of node.widgets || []) {
                 if (w === previewWidget) continue;
                 if (/^clip_\d+_path$/.test(w.name)) {
-                    w.hidden = true;
-                    w.y = -9999;
+                    hideSingleWidget(w, true);
                     continue;
                 }
                 if (!collapsible.includes(w.name)) continue;
-                w.hidden = !visible;
-                w.y = visible ? 0 : -9999;
+                hideSingleWidget(w, !visible);
             }
         };
         const updateToggle = () => {
@@ -480,12 +545,31 @@ app.registerExtension({
                 : "Settings shown — click to collapse\nНастройки видны — нажмите, чтобы свернуть";
         };
         // ------------------------------------------------------------------
-        // Resize logic (Load Video style) / Ресайз как в Load Video
+        // Resize logic (Classic LiteGraph + Nodes 2.0 / Vue)
         // ------------------------------------------------------------------
-        let previewExtra = 0;
-        let baseHeight = null;
+        const syncDomLayout = () => {
+            if (isVueMode()) {
+                let el = wrap.parentElement;
+                while (el && el !== document.body && el.children.length === 1) {
+                    el.style.display = "flex";
+                    el.style.flexDirection = "column";
+                    el.style.flex = "1 1 auto";
+                    el.style.height = "100%";
+                    el.style.minHeight = "0";
+                    el = el.parentElement;
+                }
+                if (el && el !== document.body) {
+                    el.style.flex = "1 1 auto";
+                    el.style.minHeight = "0";
+                }
+                wrap.style.height = "100%";
+                return;
+            }
+            const targetH = Math.max(MIN_PREVIEW_H - 12, (MIN_PREVIEW_H + previewExtra) - 12);
+            wrap.style.height = targetH + "px";
+        };
         previewWidget.computeSize = function (width) {
-            return [width || 200, MIN_PREVIEW_H + previewExtra];
+            return [width || MIN_NODE_WIDTH, isVueMode() ? VUE_MIN_H : MIN_PREVIEW_H + previewExtra];
         };
         const origCompute = node.computeSize;
         const origComputeSize = origCompute
@@ -495,7 +579,7 @@ app.registerExtension({
             : null;
         node.computeSize = function (...args) {
             const s = origComputeSize ? origComputeSize(...args) : [this.size[0], this.size[1]];
-            if (Array.isArray(s)) {
+            if (Array.isArray(s) && !isVueMode()) {
                 s[1] = Math.max(0, s[1] - previewExtra);
             }
             return s;
@@ -513,6 +597,11 @@ app.registerExtension({
             updateToggle();
             node.properties = node.properties || {};
             node.properties["agsoft_widgets_collapsed"] = collapsed;
+            if (isVueMode()) {
+                syncDomLayout();
+                node.setDirtyCanvas(true, true);
+                return;
+            }
             const b = measureBase();
             let extra;
             if (heightHint != null) {
@@ -521,20 +610,26 @@ app.registerExtension({
                 extra = Math.max(0, keepExtra || 0);
             }
             previewExtra = extra;
-            node.setSize([Math.max(220, Number(node.size[0]) || 220), b + extra]);
+            node.setSize([Math.max(MIN_NODE_WIDTH, Number(node.size[0]) || MIN_NODE_WIDTH), b + extra]);
+            syncDomLayout();
             node.setDirtyCanvas(true, true);
         }
         toggleBtn.onclick = () => applyState(!collapsed, previewExtra, null);
-        const syncLayout = (preserveUserHeight = true) => {
-            const currentW = Math.max(220, Number(node.size && node.size[0]) || 220);
+        const syncLayout = (preserveUserHeight = true, initialExtra = 0) => {
+            if (isVueMode()) {
+                syncDomLayout();
+                return;
+            }
+            const currentW = Math.max(MIN_NODE_WIDTH, Number(node.size && node.size[0]) || MIN_NODE_WIDTH);
             const currentH = Math.max(0, Number(node.size && node.size[1]) || 0);
             const baseH = measureBase();
             let targetH = currentH;
             if (!preserveUserHeight || targetH < baseH) {
-                targetH = baseH;
+                targetH = baseH + initialExtra;
             }
             previewExtra = Math.max(0, targetH - baseH);
             node.setSize([currentW, targetH]);
+            syncDomLayout();
             node.setDirtyCanvas(true, true);
         };
         // ------------------------------------------------------------------
@@ -560,11 +655,11 @@ app.registerExtension({
                     if (l) l.target_slot = pos;
                 }
             });
-            syncLayout(true);
+            syncLayout(true, 0);
         };
-        hideClipWidgets(node);
+        enforceHiddenClips();
         syncSockets();
-        syncLayout(true);
+        syncLayout(true, 0);
         const fresh = !(
             node.properties &&
             Object.prototype.hasOwnProperty.call(node.properties, "agsoft_widgets_collapsed")
@@ -588,12 +683,12 @@ app.registerExtension({
             const gifs = output && output.gifs;
             if (!gifs || !gifs.length) return;
             showPreview(gifs[0], false);
-            syncLayout(true);
+            syncLayout(true, 0);
         };
         const origConfigure = node.onConfigure;
         node.onConfigure = function (info) {
             if (origConfigure) origConfigure.apply(this, arguments);
-            hideClipWidgets(node);
+            enforceHiddenClips();
             syncSockets();
             const st = !!(node.properties && node.properties["agsoft_widgets_collapsed"]);
             const h = Number(node.size && node.size[1]) || 0;
@@ -601,13 +696,20 @@ app.registerExtension({
         };
         const origOnResize = node.onResize;
         node.onResize = function (size) {
-            if (baseHeight == null) syncLayout(true);
-            previewExtra = Math.max(0, size[1] - (baseHeight || 0));
+            if (isVueMode()) {
+                syncDomLayout();
+                if (origOnResize) origOnResize.apply(this, arguments);
+                return;
+            }
+            if (baseHeight == null) syncLayout(true, 0);
+            previewExtra = Math.max(0, (size ? size[1] : node.size[1]) - (baseHeight || 0));
+            syncDomLayout();
             if (origOnResize) origOnResize.apply(this, arguments);
             node.setDirtyCanvas(true, true);
         };
         const origDraw = node.onDrawForeground;
         node.onDrawForeground = function (ctx) {
+            lastClassicDraw = Date.now();
             if (origDraw) origDraw.apply(this, arguments);
             if (this._agsDragOver) {
                 ctx.save();
@@ -619,8 +721,9 @@ app.registerExtension({
             }
         };
         setTimeout(() => {
-            syncLayout(true);
-            app.graph.setDirtyCanvas(true);
+            enforceHiddenClips();
+            syncLayout(true, fresh ? 300 : 0);
+            if (app.graph) app.graph.setDirtyCanvas(true);
         }, 0);
     },
 });
