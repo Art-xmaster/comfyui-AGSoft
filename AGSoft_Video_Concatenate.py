@@ -3,12 +3,12 @@
 AGSoft_Video_Concatenate.py
 ==============================================================================
 Ноды / Nodes:
-🎬AGSoft Video Concatenate       — мгновенная склейка (stream copy).
-🎬AGSoft Video Concatenate Plus — склейка с переходами xfade и постобработкой.
+🎬🪡AGSoft Video Concatenate       — мгновенная склейка (stream copy).
+🎬🪡AGSoft Video Concatenate Plus — склейка с переходами xfade и постобработкой.
 Обе ноды живут в одном модуле и делят общий слой хелперов (probe, resolve
 клипов, temp, асинхронный запуск FFmpeg, роут сохранения).
 ---
-🎬AGSoft Video Concatenate       — instant concatenation (stream copy).
+🎬🪡AGSoft Video Concatenate       — instant concatenation (stream copy).
 🎬🪡AGSoft Video Concatenate Plus — concatenation with xfade transitions.
 Both nodes share one module and a common helper layer (probe, clip resolve,
 temp, async FFmpeg runner, save route).
@@ -113,7 +113,7 @@ IS_CHANGED: sha256 of widgets and clip signatures (path mtime, tensor
 shape+sum); VALIDATE_INPUTS checks file existence before execution.
 
 Автор / Author: AGSoft
-Дата / Date: 23.11.2026
+Дата / Date: 11.12.2026
 ==============================================================================
 """
 
@@ -152,7 +152,7 @@ try:
 except Exception:
     soundfile = None
 
-# print("[AGSoft Video Concatenate] v11.23 loaded ")
+# print("[AGSoft Video Concatenate] v12.11 loaded ")
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -1284,6 +1284,6 @@ NODE_CLASS_MAPPINGS = {
     "AGSoftVideoConcatenatePlus": AGSoftVideoConcatenatePlus,
 }
 NODE_DISPLAY_NAME_MAPPINGS = {
-    "AGSoftVideoConcatenate": "🎬AGSoft Video Concatenate",
+    "AGSoftVideoConcatenate": "🎬🪡AGSoft Video Concatenate",
     "AGSoftVideoConcatenatePlus": "🎬🪡AGSoft Video Concatenate Plus",
 }
