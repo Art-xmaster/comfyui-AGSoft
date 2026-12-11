@@ -14,14 +14,15 @@ EN:
  node edge. Classic sizing follows the proven measureBase + promptExtra pattern
  with the extra subtracted in computeSize, so the node shrinks when widgets hide
  and a manual stretch of the prompt survives. In Nodes 2.0 the renderer owns the
- height: only the individual widget wrappers are stretched. geiru_drop is a
- film-level flag, visible on the first scene and hidden on links; the info line
- still shows the true inherited value by walking the chain_base link back to the
- scene that owns the decision. The geiru tail is only counted when ANOTHER SCENE
- reads this node's latent, mirroring the backend: an upscaler is not a
- continuation. color_strength sits next to color_stabilize and hides when the
- mode is off. Mode rules are ANDed with bus rules, sockets are rebuilt without
- ever dropping a linked one, and widget hiding uses four independent channels.
+ height: only the individual widget wrappers are stretched. Two settings are
+ film-level and therefore visible on the first scene only: geiru_drop and
+ color_reference; on links their values arrive through chain_base, and the info
+ line still shows the true inherited geiru by walking the link back to the scene
+ that owns the decision. color_strength and color_ramp_frames stay visible while
+ colour correction is on and hide at off. The geiru tail is only counted when
+ ANOTHER SCENE reads this node's latent, mirroring the backend: an upscaler is
+ not a continuation. Mode rules are ANDed with bus rules, sockets are rebuilt
+ without ever dropping a linked one, and hiding uses four independent channels.
 RU:
  Фронтенд-слой ноды сцены фильма. Инфострока живёт в панели фиксированной
  высоты, которая стоит ПОСЛЕДНИМ виджетом в стеке, поэтому её не может
@@ -29,21 +30,22 @@ RU:
  measureBase + promptExtra с вычетом extra в computeSize, поэтому нода
  сжимается при скрытии виджетов, а растяжение prompt пользователем сохраняется.
  В Nodes 2.0 высотой владеет рендерер: растягиваются только индивидуальные
- обёртки виджета. geiru_drop — флаг уровня фильма, виден на первой сцене и скрыт
- на звеньях; инфострока всё равно показывает настоящее унаследованное значение,
- доходя по линку chain_base до сцены-владельца решения. Geiru-хвост учитывается
- только когда латент этой ноды читает ДРУГАЯ СЦЕНА, как в бэкенде: апскейлер
- продолжением не является. color_strength стоит рядом с color_stabilize и
- скрывается при режиме off. Правила режима комбинируются с правилами шин через
- И, сокеты пересобираются без потери подключённых, скрытие виджетов — четыре
- независимых канала.
+ обёртки виджета. Две настройки — уровня фильма, поэтому видны только на первой
+ сцене: geiru_drop и color_reference; на звеньях их значения приходят по
+ chain_base, а инфострока всё равно показывает настоящее унаследованное geiru,
+ доходя по линку до сцены-владельца решения. color_strength и color_ramp_frames
+ видны пока коррекция цвета включена и скрываются при off. Geiru-хвост
+ учитывается только когда латент этой ноды читает ДРУГАЯ СЦЕНА, как в бэкенде:
+ апскейлер продолжением не является. Правила режима комбинируются с правилами
+ шин через И, сокеты пересобираются без потери подключённых, скрытие виджетов —
+ четыре независимых канала.
 Возможности / Features:
+⚡ color_ramp_frames hides with the colour group and refreshes the info line
+ color_ramp_frames скрывается с цвет-группой и обновляет инфостроку
 ⚡ Continuation means another SCENE: the info line matches the backend exactly
  Продолжение — другая СЦЕНА: инфострока совпадает с бэкендом кадр в кадр
-⚡ color_strength hides when color_stabilize is off; both read together
- color_strength скрыт при color_stabilize = off; режим и сила читаются вместе
-⚡ geiru_drop visible on scene 1, inherited value still shown on links
- geiru_drop виден на сцене 1, унаследованное значение видно и на звеньях
+⚡ geiru_drop and color_reference are film-level: visible on scene 1 only
+ geiru_drop и color_reference уровня фильма: видны только на сцене 1
 ⚡ Seed is never hidden: it stays per-scene even with chain_advanced linked
  Сид не скрывается никогда: он свой на сцену даже с подключённой chain_advanced
 ⚡ Info line last in a fixed panel: it cannot overflow the node edge
@@ -54,10 +56,11 @@ RU:
  Безопасные сокеты: подключённые живут, индексы не съезжают
 ⚡ Four hiding channels, unconditional reapply, linked widgets never hidden
  Четыре канала скрытия, безусловное переприменение, линкованные не скрываются
+==============================================================================
 */
 import { app } from "../../../scripts/app.js";
 
-console.log("[AGSoft H3 Ref2V Movie Scene] JS extension loaded v12.11 (color_strength hide when off)");
+console.log("[AGSoft H3 Ref2V Movie Scene] JS extension loaded v12.11 (colour ramp widget)");
 
 const NODE_ID = "AGSoftH3Ref2VMovieScene";
 const MAX_GUIDES = 8;
@@ -89,7 +92,8 @@ const HOOK_NAMES = ["mode", "preset", "invert_orientation", "custom_width", "cus
                     "megapixels_value", "aspect_ratio", "frame_count_source", "length_seconds",
                     "frame_count", "number_of_guides", "position_mode", "hold_mode",
                     "overlap_frames", "geiru_drop", "audio_mode", "sound_release_ms", "fps",
-                    "color_stabilize", "color_strength", "refs_policy"];
+                    "color_stabilize", "color_reference", "color_strength", "color_ramp_frames",
+                    "refs_policy"];
 
 const controllers = new Set();
 let lastClassicDraw = 0;
@@ -292,9 +296,14 @@ function visibilityRules(node) {
     // The seed is per-scene: the bus does not carry it, so it stays visible.
     rules.seed = true;
     rules.ref_image_size = !refsLinked;
-    // Сила подтяжки нужна только когда цвет вообще корректируется.
-    // The pull strength matters only when colour is corrected at all.
-    rules.color_strength = String(wval(node, "color_stabilize", "seam")) !== "off";
+    // Источник эталона мерится один раз на сцене 1; сила и рампа нужны только
+    // пока коррекция вообще включена.
+    // The reference source is measured once on scene 1; strength and ramp
+    // matter only while correction is on.
+    const colorOn = String(wval(node, "color_stabilize", "mean_std")) !== "off";
+    rules.color_reference = sizeOn && colorOn;
+    rules.color_strength = colorOn;
+    rules.color_ramp_frames = colorOn;
     const hasPrev = inputLinked(node, "chain_latent") || inputLinked(node, "latent");
     const hold = String(wval(node, "hold_mode", "masked"));
     const carryOn = hasPrev && hold !== "last_frame";
