@@ -1,0 +1,26 @@
+# Кэш и скомпилированные файлы Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+*.egg-info/
+dist/
+build/
+
+# Резервные копии и временные файлы
+*.local_backup
+*.bak
+*.tmp
+*.swp
+*~
+
+# Системные файлы Windows и macOS
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+.DS_Store
+
+# Настройки редакторов кода (VS Code, PyCharm)
+.vscode/
+.idea/
