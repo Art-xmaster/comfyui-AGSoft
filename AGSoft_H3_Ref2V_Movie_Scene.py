@@ -11,64 +11,62 @@ AGSoft_H3_Ref2V_Movie_Scene.py
 EN:
  One node per scene of a MiniMax H3 Ref2V movie; a chain of identical nodes is
  the film. Five optional buses carry the shared state (model, encoded refs,
- sampler/decode params, resources with the film timeline and seam anchor,
- previous scene latent); any bus can be overridden locally. Duration is the
- NEW part: the sampled window is new + carried overlap + the geiru tail when
- ANOTHER SCENE continues this one. An upscaler reading the latent output is
- not a continuation. geiru_drop is a FILM-LEVEL flag: set on the first scene
- and inherited through chain_base by every link. The film timeline is counted
- in WHOLE DELIVERED FRAMES, never in accumulated seconds, so the song cannot
- drift against the picture. The previous tail is carried bit-exactly: masked
- splices it into the target head under a zero noise mask on video and audio,
- and the NEW part gets its own timeline-locked audio keyframe anchored where
- the held sound ends. Colour cannot ratchet: the seam anchor compares the RAW
- decode of the carried head with the RAW decode of the previous scene tail, so
- its gain stays near 1; the slow model drift is treated by a bounded pull
- towards the FROZEN scene-1 palette reference with clamped gain and offset, a
- drift gate, partial strength and a per-frame rollback. The latent output is
- ALWAYS the full window: a carried head occupies 5k+2 latent steps, so cutting
- it would leave the remainder off phase — delivery trimming of an upscaled
- scene belongs to H3 Movie Assemble. stitched_audio is universal: the song cut
- to the film length when source_audio is linked, otherwise the accumulated
- generated soundtrack. The info output dumps every widget value, the effective
- value actually used, where each came from (bus or local widget) and which
- sockets are connected, so a mis-set scene is visible without guessing.
+ sampler/decode params, resources with the film timeline and the palette
+ reference, previous scene latent); any bus can be overridden locally.
+ Duration is the NEW part: the sampled window is new + carried overlap + the
+ geiru tail when ANOTHER SCENE continues this one. An upscaler reading the
+ latent output is not a continuation. geiru_drop is a FILM-LEVEL flag: set on
+ the first scene and inherited through chain_base by every link. The film
+ timeline is counted in WHOLE DELIVERED FRAMES, never in accumulated seconds,
+ so the song cannot drift against the picture. The previous tail is carried
+ bit-exactly: masked splices it into the target head under a zero noise mask on
+ video and audio, and the NEW part gets its own timeline-locked audio keyframe
+ anchored where the held sound ends. Colour is held by ONE frozen reference
+ measured once on scene 1: every later scene matches its tone, colour,
+ brightness and contrast to that single target, so nothing can ratchet. The
+ correction is CONTINUOUS across a join: the bus carries the per-channel gain
+ and offset applied to the last delivered frame, and the next scene starts
+ exactly there and ramps to its own target over color_ramp_frames delivered
+ frames. A per-scene constant used to step at every join, and because a gain
+ below one pulls bright areas toward the mean, that step read as the background
+ darkening. The latent output is ALWAYS the full window: a carried head
+ occupies 5k+2 latent steps, so cutting it would leave the remainder off phase.
+ stitched_audio is universal: the song cut to the film length when
+ source_audio is linked, otherwise the accumulated generated soundtrack.
 RU:
  Одна нода — одна сцена фильма MiniMax H3 Ref2V; цепочка одинаковых нод и есть
  фильм. Пять опциональных шин несут общее (модель, закодированные рефы,
- параметры семплера/декода, ресурсы с таймлайном фильма и якорем стыка, латент
- предыдущей сцены); любую шину можно переопределить локально. Длительность —
- НОВАЯ часть: окно = новое + перекрытие + geiru-хвост, когда эту сцену
- продолжает ДРУГАЯ СЦЕНА. Апскейлер, читающий выход латента, продолжением не
- является. geiru_drop — флаг УРОВНЯ ФИЛЬМА: ставится на первой сцене и
+ параметры семплера/декода, ресурсы с таймлайном фильма и эталоном палитры,
+ латент предыдущей сцены); любую шину можно переопределить локально.
+ Длительность — НОВАЯ часть: окно = новое + перекрытие + geiru-хвост, когда эту
+ сцену продолжает ДРУГАЯ СЦЕНА. Апскейлер, читающий выход латента, продолжением
+ не является. geiru_drop — флаг УРОВНЯ ФИЛЬМА: ставится на первой сцене и
  наследуется по chain_base всеми звеньями. Таймлайн фильма считается в ЦЕЛЫХ
  ДОСТАВЛЕННЫХ КАДРАХ, а не в накопленных секундах, поэтому песня не может
  уплыть относительно картинки. Хвост прошлой сцены переносится побитово:
  masked вклеивает его в голову таргета под нулевой noise-маской на видео и
  аудио, а НОВАЯ часть получает свой привязанный к таймлайну аудио-кейфрейм там,
- где заканчивается запертый звук. Цвет не уходит в храповик: якорь стыка
- сравнивает СЫРОЙ декод перенесённой головы с СЫРЫМ декодом хвоста предыдущей
- сцены, поэтому его усиление около 1; медленный модельный дрейф лечит
- ограниченная подтяжка к ЗАМОРОЖЕННОМУ эталону палитры сцены 1 с клампами
- усиления и сдвига, порогом дрейфа, частичной силой и покадровым откатом.
+ где заканчивается запертый звук. Цвет держит ОДИН замороженный эталон,
+ измеренный на сцене 1: каждая следующая сцена приводит свои тон, цвет,
+ яркость и контраст к этой единственной цели, поэтому храповик невозможен.
+ Коррекция НЕПРЕРЫВНА через стык: шина несёт per-channel усиление и сдвиг,
+ применённые к последнему доставленному кадру, следующая сцена стартует ровно
+ оттуда и уходит к своей цели за color_ramp_frames доставленных кадров.
+ Константа на сцену раньше шагала на каждом стыке, а поскольку усиление ниже
+ единицы тянет яркие области к среднему, этот шаг читался как затемнение фона.
  Выход latent ВСЕГДА полное окно: перенесённая голова занимает 5k+2
- латент-шагов, поэтому её срез оставил бы остаток вне фазы — обрезка доставки
- апскейленной сцены принадлежит H3 Movie Assemble. stitched_audio универсален:
- срез песни по длине фильма при подключённом source_audio, иначе накопленный
- сгенерированный звук. Выход info отдаёт все значения виджетов, фактически
- применённые значения, источник каждого (шина или локальный виджет) и список
- подключённых сокетов, поэтому неверно выставленную сцену видно без догадок.
+ латент-шагов, поэтому её срез оставил бы остаток вне фазы. stitched_audio
+ универсален: срез песни по длине фильма при подключённом source_audio, иначе
+ накопленный сгенерированный звук.
 Возможности / Features:
-⚡ info dumps widgets + effective + source of each + connected sockets
- info отдаёт виджеты + применённое + источник каждого + подключённые сокеты
-⚡ color_strength next to color_stabilize: mode and its strength read together
- color_strength рядом с color_stabilize: режим и его сила читаются вместе
-⚡ Bounded pull to the frozen reference: gain 1.08, offset 0.040, drift gate
- Ограниченная подтяжка к эталону: усиление 1.08, сдвиг 0.040, порог дрейфа
-⚡ Per-frame rollback: a frame changing more than 0.060 returns to the source
- Покадровый откат: кадр с изменением больше 0.060 возвращается к источнику
-⚡ No colour ratchet: the seam anchor compares RAW decode on both sides
- Нет цветового храповика: якорь стыка сравнивает СЫРОЙ декод с обеих сторон
+⚡ Continuous colour across joins: the ramp starts at the previous scene's values
+ Непрерывный цвет через стыки: рампа стартует со значений предыдущей сцены
+⚡ One frozen palette reference for the whole film: no feedback, no ratchet
+ Один замороженный эталон палитры на фильм: без обратной связи, без храповика
+⚡ Per-channel gain in info: the drifting channel is visible, not hidden by a mean
+ Per-channel усиление в info: гуляющий канал виден, а не спрятан за средним
+⚡ Reference source: whole scene 1, its first frame, or the first reference image
+ Источник эталона: вся сцена 1, её первый кадр или первое реф-изображение
 ⚡ Continuation means another SCENE: an upscaler never reserves a geiru tail
  Продолжение — это другая СЦЕНА: апскейлер не резервирует geiru-хвост
 ⚡ Whole-frame film timeline: the song cannot drift against the picture
@@ -108,7 +106,7 @@ except ImportError:
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-# print("[AGSoft H3 Ref2V Movie Scene] v12.11 loaded (color_strength in group, full info dump)")
+# print("[AGSoft H3 Ref2V Movie Scene] v12.11 loaded (continuous colour ramp across joins)")
 
 FPS = 24
 AUDIO_LATENT_FPS = 40
@@ -129,12 +127,8 @@ DEFAULT_AUDIO_SAMPLE_RATE = 32000
 LOG_PREFIX = "[AGSoft H3 Movie Scene]"
 CACHE_LIMIT = 8
 STATS_EPS = 1e-5
-SEAM_GAIN_LIMIT = 1.25
-SEAM_SHIFT_LIMIT = 0.12
-PULL_GAIN_LIMIT = 1.08
-PULL_SHIFT_LIMIT = 0.040
-MIN_DRIFT = 0.008
-MAX_FRAME_CHANGE = 0.060
+GAIN_SANITY_MIN = 0.5
+GAIN_SANITY_MAX = 2.0
 SCENE_CLASS = "AGSoftH3Ref2VMovieScene"
 
 MODEL_BUS = "AGS_MOVIE_MODEL"
@@ -659,72 +653,81 @@ def _decode_audio(audio_vae, audio_latent):
 
 
 def _stats(pixels: torch.Tensor, per_frame: bool = False) -> tuple:
-    """Два момента: локальная яркость и локальное усиление.
-    Two moments: local brightness and local gain."""
+    """Два момента по каналам: яркость и контраст / Two moments per channel."""
     dims = (1, 2) if per_frame else (0, 1, 2)
     mean = pixels.mean(dim=dims, keepdim=True)
     std = pixels.std(dim=dims, keepdim=True).clamp(min=STATS_EPS)
     return mean, std
 
 
-def _anchor_seam(images: torch.Tensor, head_frames: int, tail_stats) -> tuple:
-    """Стык ровняется по СЫРОМУ декоду с обеих сторон: эталон приходит из
-    некорректированной доставки прошлой сцены, поэтому усиление около 1 и не
-    может умножаться от звена к звену. Кламп спасает плоскую тёмную голову, у
-    которой сигма около нуля и отношение взрывается.
-    The seam is matched on the RAW decode on both sides: the reference comes
-    from the uncorrected delivery of the previous scene, so the gain stays near
-    1 and cannot multiply link after link. The clamp saves a flat dark head
-    whose deviation is near zero and whose ratio would explode."""
-    if tail_stats is None or head_frames <= 0:
-        return images, 1.0, 0.0
+def _measure_reference(pixels: torch.Tensor, source: str, ref_image) -> tuple:
+    """Эталон мерится ОДИН раз на сцене 1 и потом не пересчитывается.
+    The reference is measured ONCE on scene 1 and never recomputed."""
+    if source == "ref_image":
+        if ref_image is not None:
+            ref_pixels = _to_frames(ref_image).detach().cpu().float()
+            if ref_pixels.max() > 1.5:
+                ref_pixels = ref_pixels / 255.0
+            return _stats(ref_pixels[..., :3].clamp(0.0, 1.0)), "ref_image"
+        logger.warning("%s ref_image palette requested but no ref_image_0 linked; "
+                       "falling back to scene 1 / реф не подключён, беру сцену 1", LOG_PREFIX)
+    if source == "first_frame":
+        return _stats(pixels[:1]), "first_frame"
+    return _stats(pixels), "scene1"
+
+
+def _ramp_to_reference(images: torch.Tensor, color_ref, per_frame: bool, strength: float,
+                       start_px: int, end_px: int, ramp_frames: int,
+                       prev_gain, prev_shift) -> tuple:
+    """Приведение к ЗАМОРОЖЕННОМУ эталону с НЕПРЕРЫВНОСТЬЮ на стыке: первый
+    доставленный кадр получает ровно те усиление и сдвиг, которыми закончилась
+    предыдущая сцена, дальше значение плавно уходит к своей цели. Константа на
+    сцену шагала на каждом стыке, а усиление ниже единицы тянет яркие области к
+    среднему — этот шаг и читался как затемнение фона.
+    Matching to the FROZEN reference with CONTINUITY at the join: the first
+    delivered frame gets exactly the gain and offset the previous scene ended
+    with, then the value eases towards its own target. A per-scene constant
+    stepped at every join, and a gain below one pulls bright areas toward the
+    mean — that step read as the background darkening."""
     pixels = _to_frames(images)
-    n = min(int(head_frames), int(pixels.shape[0]))
-    if n < 1:
-        return images, 1.0, 0.0
-    ref_mean, ref_std = tail_stats
-    if int(ref_mean.shape[-1]) != int(pixels.shape[-1]):
-        return images, 1.0, 0.0
-    mean, std = _stats(pixels[:n])
-    gain = (ref_std / std).clamp(1.0 / SEAM_GAIN_LIMIT, SEAM_GAIN_LIMIT)
-    shift = (ref_mean - mean * gain).clamp(-SEAM_SHIFT_LIMIT, SEAM_SHIFT_LIMIT)
-    out = (pixels * gain + shift).clamp(0.0, 1.0)
-    return out, float(gain.mean()), float(shift.mean())
-
-
-def _pull_to_reference(images: torch.Tensor, color_ref, strength: float,
-                       per_frame: bool = False) -> tuple:
-    """Ограниченная подтяжка к ЗАМОРОЖЕННОМУ эталону: лечит модельный дрейф,
-    который якорь стыка не видит. Усиление и сдвиг клампятся, дрейф ниже порога
-    не трогается, сила делает подтяжку частичной, а кадр с изменением выше
-    предела безопасности откатывается к источнику — сомневаясь, не вредим.
-    A bounded pull towards the FROZEN reference: it treats the model drift the
-    seam anchor cannot see. Gain and offset are clamped, a drift below the
-    threshold is left alone, strength makes the pull partial, and a frame whose
-    change exceeds the safety limit rolls back to the source — when in doubt it
-    does nothing rather than harm."""
+    channels = int(pixels.shape[-1])
+    ones = torch.ones((1, 1, 1, channels), dtype=pixels.dtype)
+    zeros = torch.zeros_like(ones)
     if color_ref is None or strength <= 0.0:
-        return images, 1.0, 0.0, 0
-    pixels = _to_frames(images)
+        return images, ones, zeros, ones
     ref_mean, ref_std = color_ref
-    if int(ref_mean.shape[-1]) != int(pixels.shape[-1]):
-        return images, 1.0, 0.0, 0
+    if int(ref_mean.shape[-1]) != channels:
+        return images, ones, zeros, ones
     mean, std = _stats(pixels, per_frame)
-    level_drift = float((ref_mean - mean).abs().amax())
-    scale_drift = float((ref_std / std - 1.0).abs().amax())
-    if level_drift < MIN_DRIFT and scale_drift < MIN_DRIFT:
-        return images, 1.0, 0.0, 0
-    gain = (ref_std / std).clamp(1.0 / PULL_GAIN_LIMIT, PULL_GAIN_LIMIT)
-    shift = (ref_mean - mean * gain).clamp(-PULL_SHIFT_LIMIT, PULL_SHIFT_LIMIT)
     s = float(strength)
-    gain = 1.0 + (gain - 1.0) * s
-    shift = shift * s
-    out = pixels * gain + shift
-    change = (out - pixels).abs().amax(dim=(1, 2), keepdim=True)
-    keep = change <= MAX_FRAME_CHANGE
-    rolled = int((~keep).sum())
-    out = torch.where(keep, out, pixels)
-    return out.clamp(0.0, 1.0), float(gain.mean()), float(shift.mean()), rolled
+    gain_t = (ref_std / std).clamp(GAIN_SANITY_MIN, GAIN_SANITY_MAX)
+    shift_t = ref_mean - mean * gain_t
+    gain_t = 1.0 + (gain_t - 1.0) * s
+    shift_t = shift_t * s
+    g0 = prev_gain.to(dtype=pixels.dtype, device=pixels.device) if prev_gain is not None else ones
+    s0 = prev_shift.to(dtype=pixels.dtype, device=pixels.device) if prev_shift is not None else zeros
+    total = int(pixels.shape[0])
+    idx = torch.arange(total, dtype=pixels.dtype, device=pixels.device)
+    j = (idx - float(start_px)).clamp(min=0.0)
+    if ramp_frames > 0:
+        w = (j / float(ramp_frames)).clamp(max=1.0)
+    else:
+        w = torch.ones_like(j)
+    w = w.reshape(-1, 1, 1, 1)
+    gain = g0 + (gain_t - g0) * w
+    shift = s0 + (shift_t - s0) * w
+    out = (pixels * gain + shift).clamp(0.0, 1.0)
+    # В шину уходит значение ПОСЛЕДНЕГО доставленного кадра: с него стартует
+    # следующая сцена, поэтому стык не может шагнуть.
+    # The bus takes the LAST delivered frame's value: the next scene starts
+    # there, so the join cannot step.
+    gt_last = gain_t[-1:] if per_frame else gain_t
+    st_last = shift_t[-1:] if per_frame else shift_t
+    j_end = float(max(0, (int(end_px) - 1) - int(start_px)))
+    w_end = min(1.0, j_end / float(ramp_frames)) if ramp_frames > 0 else 1.0
+    g_end = g0 + (gt_last - g0) * w_end
+    s_end = s0 + (st_last - s0) * w_end
+    return out, g_end, s_end, gt_last
 
 
 def _calc_widgets() -> dict:
@@ -827,41 +830,57 @@ def _sampler_widgets() -> dict:
 
 
 def _tail_widgets() -> dict:
-    """Рефы, цвет (режим + сила рядом), контекст — логический порядок.
-    Refs, colour (mode + strength adjacent), context — logical order."""
+    """Рефы, цвет (режим + источник + сила + рампа), контекст.
+    Refs, colour (mode + source + strength + ramp), context."""
     return {
         "ref_image_size": (["match", "max"], {"default": "match", "tooltip": _T(
             "LOCAL reference sizing, used only when this scene encodes its own refs. With "
-            "chain_refs linked the refs arrive already encoded with the master's setting; "
-            "info reports both values so a mismatch is visible.",
+            "chain_refs linked the refs arrive already encoded with the master's setting.",
             "ЛОКАЛЬНЫЙ размер рефов, используется только когда сцена кодирует свои рефы. "
             "При подключённой chain_refs рефы приходят уже закодированными с настройкой "
-            "мастера; info показывает оба значения, чтобы расхождение было видно.")}),
+            "мастера.")}),
         "refs_policy": (["every_scene", "first_scene"], {"default": "every_scene", "tooltip": _T(
             "every_scene injects refs into each scene; first_scene only into scene 1.",
             "every_scene вводит рефы в каждую сцену; first_scene только в сцену 1.")}),
-        "color_stabilize": (["seam", "mean_std", "per_frame", "off"], {"default": "seam",
-                                                                      "tooltip": _T(
-            "seam = raw-to-raw join match PLUS a bounded pull to the frozen scene-1 "
-            "reference, which is what actually stops the slow overcooking down a chain. "
-            "mean_std / per_frame = only the bounded pull (whole-scene or per-frame stats). "
-            "off = raw decode. The pull strength is color_strength below.",
-            "seam = стык по сырому декоду ПЛЮС ограниченная подтяжка к замороженному "
-            "эталону сцены 1 — именно она останавливает медленную прожарку по цепи. "
-            "mean_std / per_frame = только подтяжка (статистики по сцене или по кадру). "
-            "off = сырой декод. Сила подтяжки — color_strength ниже.")}),
-        "color_strength": ("FLOAT", {"default": 0.5, "min": 0.0, "max": 1.0, "step": 0.05,
+        "color_stabilize": (["mean_std", "per_frame", "off"], {"default": "mean_std",
+                                                              "tooltip": _T(
+            "Match this scene to the ONE frozen film reference. mean_std uses whole-scene "
+            "statistics and keeps the lighting dynamics inside a scene; per_frame matches "
+            "every frame and flattens them. off = raw decode. There is no chain feedback, "
+            "so the correction cannot accumulate over any number of scenes.",
+            "Приводит сцену к ЕДИНСТВЕННОМУ замороженному эталону фильма. mean_std берёт "
+            "статистики по всей сцене и сохраняет динамику света внутри сцены; per_frame "
+            "ровняет каждый кадр и выравнивает её. off = сырой декод. Обратной связи по "
+            "цепи нет, поэтому коррекция не накапливается ни на каком числе сцен.")}),
+        "color_reference": (["scene1", "first_frame", "ref_image"], {"default": "scene1",
+                                                                    "tooltip": _T(
+            "Where the frozen reference is measured on scene 1: scene1 = all its delivered "
+            "frames (the actual film look, safest), first_frame = its very first frame, "
+            "ref_image = the first reference image ref_image_0 (the look you supplied; falls "
+            "back to scene1 when no ref is linked). Measured once, then carried by chain_base.",
+            "Откуда мерится замороженный эталон на сцене 1: scene1 = все её доставленные "
+            "кадры (реальный вид фильма, самый надёжный), first_frame = самый первый кадр, "
+            "ref_image = первое реф-изображение ref_image_0 (заданный тобой вид; без "
+            "подключённого рефа откатывается к scene1). Мерится один раз, дальше едет по "
+            "chain_base.")}),
+        "color_strength": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 1.0, "step": 0.05,
                                      "tooltip": _T(
-            "Strength of the bounded pull towards the frozen scene-1 palette reference. "
-            "0 = off, 1 = the full bounded correction. Gain is limited to 1.08, offset to "
-            "0.040, a drift below 0.008 is ignored, and any frame changing more than "
-            "0.060 rolls back to the source. 0.5 eases a long chain without flattening "
-            "the intended lighting of a scene.",
-            "Сила ограниченной подтяжки к замороженному эталону палитры сцены 1. "
-            "0 = выключено, 1 = полная ограниченная коррекция. Усиление ограничено 1.08, "
-            "сдвиг 0.040, дрейф ниже 0.008 игнорируется, а кадр с изменением больше "
-            "0.060 откатывается к источнику. 0.5 выравнивает длинную цепь, не убивая "
-            "задуманный свет сцены.")}),
+            "How far the scene is pulled towards the frozen reference. 1 = full match of "
+            "tone, colour, brightness and contrast; 0 = off. Full strength is safe because "
+            "every scene aims at the same frozen target, not at its predecessor.",
+            "Насколько сцена подтягивается к замороженному эталону. 1 = полное совпадение "
+            "тона, цвета, яркости и контраста; 0 = выключено. Полная сила безопасна: каждая "
+            "сцена целится в один замороженный эталон, а не в предыдущую сцену.")}),
+        "color_ramp_frames": ("INT", {"default": 48, "min": 0, "max": 240, "step": 1,
+                                      "tooltip": _T(
+            "Delivered frames over which the correction eases from the previous scene's "
+            "values to this scene's target. The first delivered frame matches the previous "
+            "scene exactly, so the join cannot step in brightness or contrast. 48 ≈ 2 s at "
+            "24 fps; 0 = instant (the old stepping behaviour).",
+            "Доставленные кадры, за которые коррекция плавно уходит от значений предыдущей "
+            "сцены к своей цели. Первый доставленный кадр совпадает с предыдущей сценой "
+            "точно, поэтому стык не может шагнуть ни по яркости, ни по контрасту. "
+            "48 ≈ 2 с при 24 fps; 0 = мгновенно (прежнее поведение со шагом).")}),
         "context_frames": ("INT", {"default": 22, "min": 1, "max": 124, "step": 1,
                                    "tooltip": _T("Last N delivered frames for context_images.",
                                                  "Последние N доставленных кадров в context_images.")}),
@@ -897,38 +916,34 @@ class AGSoftH3Ref2VMovieScene:
     WEB_DIRECTORY = "./web"
     DESCRIPTION = (
         "One scene of a MiniMax H3 Ref2V movie. Five optional buses carry the model, encoded "
-        "refs, sampler/decode params, resources with the film timeline and the seam anchor, "
-        "and the previous scene latent. Duration is the NEW part: the window adds the carried "
-        "overlap and the geiru tail only when ANOTHER SCENE continues this one. geiru_drop is "
-        "a film-level flag set on the first scene and inherited through chain_base. The film "
-        "timeline is counted in whole delivered frames, so the song cannot drift against the "
-        "picture. The previous tail is carried bit-exactly; in masked mode the new part "
-        "receives a timeline-locked audio keyframe where the held sound ends. Colour cannot "
-        "ratchet: the seam anchor compares RAW decode on both sides, and a bounded pull "
-        "towards the FROZEN scene-1 reference treats the model drift with clamped gain and "
-        "offset, a drift gate, partial strength and a per-frame rollback. Only the delivery "
-        "is trimmed: the latent output is always the full window. Trim an upscaled scene in "
-        "H3 Movie Assemble. stitched_audio is universal: the song cut to the film length when "
-        "source_audio is linked, otherwise the accumulated generated soundtrack. The info "
-        "output dumps every widget value, the effective value, its source and the connected "
-        "sockets.\n"
+        "refs, sampler/decode params, resources with the film timeline and the frozen palette "
+        "reference, and the previous scene latent. Duration is the NEW part: the window adds "
+        "the carried overlap and the geiru tail only when ANOTHER SCENE continues this one. "
+        "geiru_drop is a film-level flag set on the first scene and inherited through "
+        "chain_base. The film timeline is counted in whole delivered frames, so the song "
+        "cannot drift against the picture. The previous tail is carried bit-exactly; in "
+        "masked mode the new part receives a timeline-locked audio keyframe where the held "
+        "sound ends. Colour is held by ONE frozen reference measured once on scene 1, and "
+        "the correction is CONTINUOUS across joins: the bus carries the per-channel gain and "
+        "offset of the last delivered frame and the next scene ramps from there to its own "
+        "target over color_ramp_frames. Only the delivery is trimmed: the latent output is "
+        "always the full window. stitched_audio is universal: the song cut to the film length "
+        "when source_audio is linked, otherwise the accumulated generated soundtrack.\n"
         "---\n"
         "Одна сцена фильма MiniMax H3 Ref2V. Пять опциональных шин несут модель, "
-        "закодированные рефы, параметры семплера/декода, ресурсы с таймлайном фильма и якорем "
-        "стыка и латент предыдущей сцены. Длительность — НОВАЯ часть: окно добавляет "
-        "перенесённое перекрытие и geiru-хвост только когда эту сцену продолжает ДРУГАЯ "
-        "СЦЕНА. geiru_drop — флаг уровня фильма, ставится на первой сцене и наследуется по "
-        "chain_base. Таймлайн фильма считается в целых доставленных кадрах, поэтому песня не "
-        "может уплыть относительно картинки. Хвост прошлой сцены переносится побитово; в "
-        "masked-режиме новая часть получает привязанный к таймлайну аудио-кейфрейм там, где "
-        "заканчивается запертый звук. Цвет не уходит в храповик: якорь стыка сравнивает "
-        "СЫРОЙ декод с обеих сторон, а ограниченная подтяжка к ЗАМОРОЖЕННОМУ эталону сцены 1 "
-        "лечит модельный дрейф клампами усиления и сдвига, порогом дрейфа, частичной силой и "
-        "покадровым откатом. Режется только доставка: выход latent всегда полное окно. "
-        "Апскейленную сцену режьте в H3 Movie Assemble. stitched_audio универсален: срез "
-        "песни по длине фильма при подключённом source_audio, иначе накопленный "
-        "сгенерированный звук. Выход info отдаёт все значения виджетов, применённые значения, "
-        "их источник и подключённые сокеты."
+        "закодированные рефы, параметры семплера/декода, ресурсы с таймлайном фильма и "
+        "замороженным эталоном палитры и латент предыдущей сцены. Длительность — НОВАЯ часть: "
+        "окно добавляет перенесённое перекрытие и geiru-хвост только когда эту сцену "
+        "продолжает ДРУГАЯ СЦЕНА. geiru_drop — флаг уровня фильма, ставится на первой сцене и "
+        "наследуется по chain_base. Таймлайн фильма считается в целых доставленных кадрах, "
+        "поэтому песня не может уплыть относительно картинки. Хвост прошлой сцены переносится "
+        "побитово; в masked-режиме новая часть получает привязанный к таймлайну "
+        "аудио-кейфрейм там, где заканчивается запертый звук. Цвет держит ОДИН замороженный "
+        "эталон, измеренный на сцене 1, а коррекция НЕПРЕРЫВНА через стыки: шина несёт "
+        "per-channel усиление и сдвиг последнего доставленного кадра, следующая сцена уходит "
+        "от них к своей цели за color_ramp_frames. Режется только доставка: выход latent "
+        "всегда полное окно. stitched_audio универсален: срез песни по длине фильма при "
+        "подключённом source_audio, иначе накопленный сгенерированный звук."
     )
 
     @classmethod
@@ -956,20 +971,18 @@ class AGSoftH3Ref2VMovieScene:
                 "Model bus; a local model input overrides it for this scene.",
                 "Шина модели; локальный вход model переопределяет её на сцену.")}),
             "chain_refs": (REFS_BUS, {"tooltip": _T(
-                "Refs bus: references encoded once for the film with the master's "
-                "ref_image_size; the local ref_image_size widget is then unused.",
-                "Шина рефов: рефы, закодированные один раз на фильм с ref_image_size "
-                "мастера; локальный виджет ref_image_size тогда не используется.")}),
+                "Refs bus: references encoded once for the film.",
+                "Шина рефов: рефы, закодированные один раз на фильм.")}),
             "chain_advanced": (ADV_BUS, {"tooltip": _T(
                 "Sampler/decode bus: when linked its values drive this scene. Seed is never "
                 "carried: it stays per-scene.",
                 "Шина семплера/декода: при подключении сцена живёт на её значениях. Сид "
                 "никогда не несётся: он остаётся своим на сцену.")}),
             "chain_base": (BASE_BUS, {"tooltip": _T(
-                "Base bus: clip, VAEs, size, fps, film timeline, seam anchor, film-level "
-                "geiru_drop, scene number.",
-                "Базовая шина: clip, VAE, размер, fps, таймлайн фильма, якорь стыка, "
-                "geiru_drop уровня фильма, номер сцены.")}),
+                "Base bus: clip, VAEs, size, fps, film timeline, frozen palette reference, "
+                "colour ramp tail, film-level geiru_drop, scene number.",
+                "Базовая шина: clip, VAE, размер, fps, таймлайн фильма, замороженный эталон "
+                "палитры, хвост цветовой рампы, geiru_drop уровня фильма, номер сцены.")}),
             "chain_latent": (LATENT_BUS, {"tooltip": _T(
                 "Previous scene FULL latent; linking it enables continuation.",
                 "ПОЛНЫЙ латент предыдущей сцены; подключение включает продолжение.")}),
@@ -1034,18 +1047,16 @@ class AGSoftH3Ref2VMovieScene:
                     "duration_seconds", "trim_frames", "info")
     OUTPUT_TOOLTIPS = (
         _T("Effective model of this scene.", "Фактическая модель этой сцены."),
-        _T("Encoded reference presentation and the sizing it was encoded with.",
-           "Закодированная презентация рефов и размер, с которым она закодирована."),
+        _T("Encoded reference presentation.", "Закодированная презентация рефов."),
         _T("Effective sampler and decode params.", "Фактические параметры семплера и декода."),
-        _T("Resources, film timeline, seam anchor, film-level geiru_drop.",
-           "Ресурсы, таймлайн фильма, якорь стыка, geiru_drop уровня фильма."),
+        _T("Resources, film timeline, frozen palette reference, colour ramp tail.",
+           "Ресурсы, таймлайн фильма, эталон палитры, хвост цветовой рампы."),
         _T("FULL scene latent for the next scene, never trimmed.",
            "ПОЛНЫЙ латент сцены для следующей, никогда не обрезается."),
         _T("Scene conditioning with refs and guides.", "Conditioning сцены с рефами и гайдами."),
-        _T("FULL window latent for an upscaler; trim the upscaled pixels in H3 Movie Assemble.",
-           "ПОЛНОЕ окно латента для апскейлера; обрезайте апскейленные пиксели в Movie Assemble."),
-        _T("Delivered frames: warm, seam-anchored, pulled to the reference, trimmed.",
-           "Доставленные кадры: тёплые, по стыку, подтянутые к эталону, обрезанные."),
+        _T("FULL window latent for an upscaler.", "ПОЛНОЕ окно латента для апскейлера."),
+        _T("Delivered frames: colour eased from the previous scene to the frozen reference.",
+           "Доставленные кадры: цвет плавно от предыдущей сцены к замороженному эталону."),
         _T("Generated soundtrack of the delivered part.", "Саундтрек доставленной части."),
         _T("Delivered song piece of this scene (silence without source).",
            "Доставленный кусок песни этой сцены (тишина без источника)."),
@@ -1062,10 +1073,7 @@ class AGSoftH3Ref2VMovieScene:
         _T("Delivered frame count.", "Число доставленных кадров."),
         _T("Delivered duration at 24 fps.", "Доставленная длительность при 24 fps."),
         _T("Frames cut from the head of this scene.", "Кадров срезано с головы сцены."),
-        _T("JSON: every widget value, effective values, their source, connected sockets, "
-           "and the scene accounting.",
-           "JSON: все значения виджетов, применённые значения, их источник, подключённые "
-           "сокеты и бухгалтерия сцены."),
+        _T("JSON summary of the scene.", "JSON-сводка сцены."),
     )
 
     def main(self, mode, preset, invert_orientation, custom_width, custom_height,
@@ -1073,51 +1081,18 @@ class AGSoftH3Ref2VMovieScene:
              frame_count, fps, source_audio_start_seconds, hold_mode, overlap_frames,
              geiru_drop, audio_mode, sound_release_ms, seed, steps, cfg, sampler_name,
              scheduler, denoise, decode_mode, tile_size, overlap, temporal_size,
-             temporal_overlap, ref_image_size, refs_policy, color_stabilize, color_strength,
-             context_frames, number_of_guides, position_mode, prompt,
+             temporal_overlap, ref_image_size, refs_policy, color_stabilize, color_reference,
+             color_strength, color_ramp_frames, context_frames, number_of_guides,
+             position_mode, prompt,
              chain_model=None, chain_refs=None, chain_advanced=None, chain_base=None,
              chain_latent=None, model=None, clip=None, vae=None, audio_vae=None,
              negative=None, sigmas=None, source_audio=None, latent=None,
              prompt_graph=None, unique_id=None, **slots) -> tuple:
         base = chain_base if isinstance(chain_base, dict) else {}
         adv = chain_advanced if isinstance(chain_advanced, dict) else None
-        refs_bus_in = chain_refs if isinstance(chain_refs, dict) else None
         uid = str(unique_id) if unique_id is not None else None
         scene_index = int(base.get("scene_count", 0)) + 1
         tag = f"[scene{scene_index}]"
-
-        # Сырые значения виджетов снимаются ДО подмеса шин: иначе info показал бы
-        # применённые значения вместо выставленных, и расхождение не увидеть.
-        # Raw widget values are captured BEFORE the bus mix: otherwise info would
-        # show the applied values instead of the set ones and hide a mismatch.
-        raw_widgets = {
-            "mode": mode, "preset": preset, "invert_orientation": bool(invert_orientation),
-            "custom_width": int(custom_width), "custom_height": int(custom_height),
-            "megapixels_value": float(megapixels_value), "aspect_ratio": aspect_ratio,
-            "frame_count_source": frame_count_source, "length_seconds": float(length_seconds),
-            "frame_count": int(frame_count), "fps": float(fps),
-            "source_audio_start_seconds": float(source_audio_start_seconds),
-            "hold_mode": hold_mode, "overlap_frames": int(overlap_frames),
-            "geiru_drop": bool(geiru_drop), "audio_mode": audio_mode,
-            "sound_release_ms": int(sound_release_ms),
-            "seed": int(seed), "steps": int(steps), "cfg": float(cfg),
-            "sampler_name": sampler_name, "scheduler": scheduler, "denoise": float(denoise),
-            "decode_mode": decode_mode, "tile_size": int(tile_size), "overlap": int(overlap),
-            "temporal_size": int(temporal_size), "temporal_overlap": int(temporal_overlap),
-            "ref_image_size": ref_image_size, "refs_policy": refs_policy,
-            "color_stabilize": color_stabilize, "color_strength": float(color_strength),
-            "context_frames": int(context_frames),
-            "number_of_guides": int(number_of_guides), "position_mode": position_mode,
-        }
-        for i in range(1, MAX_GUIDES + 1):
-            raw_widgets[f"seconds_{i}"] = float(slots.get(f"seconds_{i}") or 0.0)
-            raw_widgets[f"frames_{i}"] = int(slots.get(f"frames_{i}") or 0)
-        local_links = {
-            "model": model is not None, "clip": clip is not None,
-            "vae": vae is not None, "audio_vae": audio_vae is not None,
-            "negative": negative is not None, "sigmas": sigmas is not None,
-            "source_audio": source_audio is not None, "latent": latent is not None,
-        }
 
         clip = clip if clip is not None else base.get("clip")
         if clip is None:
@@ -1125,11 +1100,8 @@ class AGSoftH3Ref2VMovieScene:
                              "вход clip не подключён и chain_base его не несёт")
         vae, audio_vae = _sort_vaes(vae if vae is not None else base.get("vae"),
                                     audio_vae if audio_vae is not None else base.get("audio_vae"))
-        model_source = "local" if model is not None else ("bus" if isinstance(chain_model, dict)
-                                                          else "none")
         if model is None and isinstance(chain_model, dict):
             model = chain_model.get("model")
-        sampler_source = "bus" if adv is not None else "widget"
         if adv is not None:
             steps = int(adv.get("steps", steps))
             cfg = float(adv.get("cfg", cfg))
@@ -1147,7 +1119,6 @@ class AGSoftH3Ref2VMovieScene:
         geiru_own = bool(geiru_drop)
         geiru_eff = bool(base["geiru_drop"]) if "geiru_drop" in base else geiru_own
         geiru_source = "bus" if "geiru_drop" in base else "widget"
-        size_source = "bus" if base else "widget"
         if base:
             width, height = int(base["width"]), int(base["height"])
             fps_eff = float(base.get("fps", fps))
@@ -1157,10 +1128,8 @@ class AGSoftH3Ref2VMovieScene:
             fps_eff = float(fps)
 
         prev = chain_latent if isinstance(chain_latent, dict) else None
-        prev_source = "bus" if prev is not None else "none"
         if prev is None and isinstance(latent, dict):
             prev = latent
-            prev_source = "local"
         prev_video, prev_audio = (None, None)
         if prev is not None:
             prev_video, prev_audio = _split_av(prev, "chain_latent")
@@ -1282,20 +1251,12 @@ class AGSoftH3Ref2VMovieScene:
         else:
             source_out = _silence(_samples_at(delivered_frames, sr), sr)
 
-        # Рефы из шины уже закодированы настройкой мастера: локальный виджет тогда
-        # не участвует, и info обязан показать оба значения, а не подменять одно.
-        # Bus refs are already encoded with the master's setting: the local widget
-        # takes no part then, and info must show both values instead of faking one.
-        refs_source = "bus" if refs_bus_in is not None and refs_bus_in.get("ref_items") is not None \
-            else "local"
-        if refs_source == "bus":
-            ref_items = list(refs_bus_in["ref_items"])
-            ref_blocks = list(refs_bus_in["ref_blocks"])
-            ref_size_eff = str(refs_bus_in.get("ref_image_size", ref_image_size))
+        if isinstance(chain_refs, dict) and chain_refs.get("ref_items") is not None:
+            ref_items = list(chain_refs["ref_items"])
+            ref_blocks = list(chain_refs["ref_blocks"])
         else:
             ref_items, ref_blocks = _build_refs(width, height, vae, audio_vae, slots,
                                                 ref_image_size, window)
-            ref_size_eff = str(ref_image_size)
         if refs_policy == "first_scene" and scene_index > 1:
             scene_items, scene_blocks = [], []
         else:
@@ -1447,38 +1408,40 @@ class AGSoftH3Ref2VMovieScene:
         total_px = int(images.shape[0])
         end_px = max(1, total_px - trim_tail)
         start_px = min(trim_head, end_px - 1)
-        stats_frames = max(int(context_frames), int(overlap_frames), 1)
 
-        # Оба эталона берутся от СЫРОГО декода: эталон от исправленной доставки
-        # умножал бы коррекцию от звена к звену и выжигал кадр.
-        # Both references come from the RAW decode: a reference taken from the
-        # corrected delivery multiplies the correction link after link.
+        # Эталон ОДИН на фильм; коррекция стартует с хвоста предыдущей сцены,
+        # поэтому на стыке обработка слева и справа идентична.
+        # ONE reference for the film; the correction starts at the previous
+        # scene's tail, so both sides of a join are processed identically.
         color_ref = base.get("color_ref")
-        tail_stats = base.get("tail_stats")
+        color_ref_source = str(base.get("color_ref_source", ""))
+        prev_gain = base.get("color_gain_tail")
+        prev_shift = base.get("color_shift_tail")
+        mode_c = str(color_stabilize)
+        color_applied = False
+        gain_end = shift_end = gain_target = None
         if decoded:
             raw_pixels = _to_frames(images)
             if color_ref is None:
-                color_ref = _stats(raw_pixels)
-            tail_from = max(start_px, end_px - stats_frames)
-            raw_tail = raw_pixels[tail_from:end_px]
-            new_tail_stats = _stats(raw_tail) if int(raw_tail.shape[0]) > 0 else tail_stats
-            del raw_pixels, raw_tail
-        else:
-            new_tail_stats = tail_stats
-
-        seam_done = False
-        seam_gain, seam_shift = 1.0, 0.0
-        pull_gain, pull_shift, pull_rolled = 1.0, 0.0, 0
-        if decoded:
-            mode_c = str(color_stabilize)
-            if mode_c == "seam" and tail_stats is not None and trim_head > 0:
-                images, seam_gain, seam_shift = _anchor_seam(images, trim_head, tail_stats)
-                seam_done = True
-            # Якорь стыка не видит модельный дрейф: его лечит подтяжка к эталону.
-            # The seam anchor cannot see the model drift: the pull treats it.
-            if mode_c in ("seam", "mean_std", "per_frame"):
-                images, pull_gain, pull_shift, pull_rolled = _pull_to_reference(
-                    images, color_ref, float(color_strength), mode_c == "per_frame")
+                ref_slice = raw_pixels[start_px:end_px]
+                if int(ref_slice.shape[0]) < 1:
+                    ref_slice = raw_pixels
+                color_ref, color_ref_source = _measure_reference(
+                    ref_slice, str(color_reference), slots.get("ref_image_0"))
+                logger.info("%s %s palette reference measured from %s",
+                            LOG_PREFIX, tag, color_ref_source)
+                del ref_slice
+            elif mode_c != "off":
+                images, gain_end, shift_end, gain_target = _ramp_to_reference(
+                    images, color_ref, mode_c == "per_frame", float(color_strength),
+                    start_px, end_px, int(color_ramp_frames), prev_gain, prev_shift)
+                color_applied = True
+            del raw_pixels
+        if gain_end is None:
+            channels = int(_to_frames(images).shape[-1])
+            gain_end = torch.ones((1, 1, 1, channels), dtype=torch.float32)
+            shift_end = torch.zeros_like(gain_end)
+            gain_target = gain_end
 
         delivered = images[start_px:end_px]
         if delivered.shape[0] < 1:
@@ -1519,8 +1482,7 @@ class AGSoftH3Ref2VMovieScene:
         pbar.update(1)
 
         model_bus = {"model": model}
-        refs_bus = {"ref_items": ref_items, "ref_blocks": ref_blocks,
-                    "ref_image_size": ref_size_eff}
+        refs_bus = {"ref_items": ref_items, "ref_blocks": ref_blocks}
         adv_bus = {"steps": int(steps), "cfg": float(cfg), "sampler_name": str(sampler_name),
                    "scheduler": str(scheduler), "denoise": float(denoise),
                    "decode_mode": str(decode_mode), "tile_size": int(tile_size),
@@ -1532,72 +1494,37 @@ class AGSoftH3Ref2VMovieScene:
                          "wave": wave, "sr": sr, "song_offset": song_offset,
                          "film_frames": film_end, "gen_wave": gen_wave,
                          "scene_count": scene_index, "geiru_drop": geiru_eff,
-                         "color_ref": color_ref, "tail_stats": new_tail_stats})
+                         "color_ref": color_ref, "color_ref_source": color_ref_source,
+                         "color_gain_tail": gain_end, "color_shift_tail": shift_end})
         latent_bus = {"samples": latent_out["samples"], "scene_index": scene_index,
                       "geiru_drop": geiru_eff, "overlap_frames": int(overlap_eff)}
 
-        effective = {
-            "width": width, "height": height, "fps": fps_eff,
-            "steps": int(steps), "cfg": float(cfg), "sampler_name": str(sampler_name),
-            "scheduler": str(scheduler), "denoise": float(denoise),
-            "decode_mode": str(decode_mode), "tile_size": int(tile_size),
-            "overlap": int(overlap), "temporal_size": int(temporal_size),
-            "temporal_overlap": int(temporal_overlap),
-            "ref_image_size": ref_size_eff, "refs_policy": refs_policy,
-            "geiru_drop": geiru_eff, "overlap_frames": overlap_eff,
-            "color_stabilize": str(color_stabilize), "color_strength": float(color_strength),
-            "sigmas_override": sigmas is not None,
-        }
-        sources = {
-            "size": size_source, "fps": size_source, "sampler": sampler_source,
-            "decode": sampler_source, "refs": refs_source, "geiru_drop": geiru_source,
-            "model": model_source, "previous_latent": prev_source,
-            "seed": "widget", "prompt": "widget", "duration": "widget",
-        }
-        links = dict(local_links)
-        links.update({
-            "chain_model": isinstance(chain_model, dict), "chain_refs": refs_bus_in is not None,
-            "chain_advanced": adv is not None, "chain_base": bool(base),
-            "chain_latent": isinstance(chain_latent, dict),
-            "ref_images": sum(1 for i in range(MAX_REF_IMAGES)
-                              if slots.get(f"ref_image_{i}") is not None),
-            "ref_videos": sum(1 for i in range(MAX_REF_VIDEOS)
-                              if slots.get(f"ref_video_{i}") is not None),
-            "ref_video_audios": sum(1 for i in range(MAX_REF_VIDEOS)
-                                    if slots.get(f"ref_video_audio_{i}") is not None),
-            "ref_audios": sum(1 for i in range(MAX_REF_AUDIOS)
-                              if slots.get(f"ref_audio_{i}") is not None),
-            "guide_images": sum(1 for i in range(1, MAX_GUIDES + 1)
-                                if slots.get(f"image_{i}") is not None),
-            "guide_audios": sum(1 for i in range(1, MAX_GUIDES + 1)
-                                if slots.get(f"audio_{i}") is not None),
-        })
-        info = {
-            "scene": scene_index, "size": [width, height], "window_frames": window,
-            "new_requested": new_frames, "overlap": overlap_eff, "hold": hold_mode,
-            "geiru_drop": geiru_eff, "geiru_source": geiru_source, "continued": continued,
-            "trim_head": trim_head, "trim_tail": trim_tail,
-            "delivered_frames": delivered_frames, "film_frames": film_end,
-            "film_seconds": film_end / float(FPS), "track": track_kind,
-            "latent_frames": _pixel_frames(int(out_video.shape[2])),
-            "song_offset_samples": song_offset, "sample_rate": sr,
-            "lip_anchor_frame": lip_anchor, "held_audio_steps": held_steps,
-            "audio_mode": audio_mode, "seam_anchor": seam_done,
-            "seam_gain": round(seam_gain, 4), "seam_shift": round(seam_shift, 4),
-            "color_mode": str(color_stabilize), "color_strength": float(color_strength),
-            "pull_gain": round(pull_gain, 4), "pull_shift": round(pull_shift, 4),
-            "pull_rollback": pull_rolled, "ref_items": len(scene_items),
-            "ref_blocks": len(scene_blocks), "guides": len(keyframes), "decode": decoded,
-            "widgets": raw_widgets, "effective": effective, "sources": sources, "links": links,
-        }
+        gain_rgb = [round(float(v), 4) for v in gain_end.flatten().tolist()]
+        target_rgb = [round(float(v), 4) for v in gain_target.flatten().tolist()]
+        info = {"scene": scene_index, "size": [width, height], "window_frames": window,
+                "new_requested": new_frames, "overlap": overlap_eff, "hold": hold_mode,
+                "geiru_drop": geiru_eff, "geiru_source": geiru_source, "continued": continued,
+                "trim_head": trim_head, "trim_tail": trim_tail,
+                "delivered_frames": delivered_frames, "film_frames": film_end,
+                "film_seconds": film_end / float(FPS), "track": track_kind,
+                "latent_frames": _pixel_frames(int(out_video.shape[2])),
+                "song_offset_samples": song_offset, "sample_rate": sr,
+                "lip_anchor_frame": lip_anchor, "held_audio_steps": held_steps,
+                "audio_mode": audio_mode, "color_mode": mode_c,
+                "color_reference": str(color_reference), "color_ref_source": color_ref_source,
+                "color_strength": float(color_strength),
+                "color_ramp_frames": int(color_ramp_frames), "color_applied": color_applied,
+                "color_gain": round(float(gain_end.mean()), 4),
+                "color_shift": round(float(shift_end.mean()), 4),
+                "color_gain_rgb": gain_rgb, "color_target_rgb": target_rgb,
+                "guides": len(keyframes), "decode": decoded}
         logger.info("%s %s %dx%d window=%df carry=%df trim=%d/%d delivered=%df film=%df "
-                    "geiru=%d(%s) continued=%d refs=%s(%s) track=%s lip=%s seam=%d "
-                    "gain=%.3f pull=%.3f rollback=%d",
+                    "geiru=%d(%s) continued=%d track=%s lip=%s color=%s gain=%.4f rgb=%s",
                     LOG_PREFIX, tag, width, height, window, overlap_eff, trim_head,
                     trim_tail, delivered_frames, film_end, int(geiru_eff), geiru_source,
-                    int(continued), refs_source, ref_size_eff, track_kind,
+                    int(continued), track_kind,
                     "none" if lip_anchor is None else f"{lip_anchor:.2f}",
-                    int(seam_done), seam_gain, pull_gain, pull_rolled)
+                    color_ref_source or "none", float(gain_end.mean()), gain_rgb)
 
         return (model_bus, refs_bus, adv_bus, new_base, latent_bus, cond, latent_out,
                 delivered, gen_audio, source_out, stitched, last_out, context_out,
