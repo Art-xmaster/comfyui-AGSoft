@@ -22,6 +22,8 @@ Or install on ComfyUI-Manager, search comfyui-AGSoft and install
 
 Репозиторий: [GitHub](https://github.com/Art-xmaster/comfyui-AGSoft)
 
+
+
 ## 💖 Support the Project
 
 All custom nodes, workflows, portable builds, and utilities are **completely free and open-source**. If my tools saved you time or helped with your projects, you can support future updates:
@@ -29,6 +31,7 @@ All custom nodes, workflows, portable builds, and utilities are **completely fre
 - ☕ **Send a Tip (USD / Global Cards):** https://app.lava.top/products/2efe8e50-986b-4e56-8cde-7cd244e12a5a/c66fa672-a206-433d-83b9-04632e91b699?currency=USD
 - 💖 **Monthly Subscription (Lava.top):** https://app.lava.top/agsoft
 - ✈️ **Telegram Channel:** https://t.me/prompt_by_art
+
 
 
 ## 💖 Поддержать проект
