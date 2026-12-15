@@ -28,16 +28,17 @@ Or install on ComfyUI-Manager, search comfyui-AGSoft and install
 
 All custom nodes, workflows, portable builds, and utilities are **completely free and open-source**. If my tools saved you time or helped with your projects, you can support future updates:
 
-- ☕ **Send a Tip (USD / Global Cards):** https://app.lava.top/products/2efe8e50-986b-4e56-8cde-7cd244e12a5a/c66fa672-a206-433d-83b9-04632e91b699?currency=USD
-- 💖 **Monthly Subscription (Lava.top):** https://app.lava.top/agsoft
-- ✈️ **Telegram Channel:** https://t.me/prompt_by_art
+- ☕ [Send a Tip (USD / Global Cards)](https://app.lava.top/products/2efe8e50-986b-4e56-8cde-7cd244e12a5a/c66fa672-a206-433d-83b9-04632e91b699?currency=USD)
+- 💖 [Monthly Subscription (Lava.top)](https://app.lava.top/agsoft)
+- ✈️ [Telegram Channel](https://t.me/prompt_by_art)
 
-
+---
 
 ## 💖 Поддержать проект
 
 Все кастомные ноды, воркфлоу, портативные сборки и утилиты **полностью бесплатны и открыты для всех**. Если мои инструменты сэкономили вам время или помогли в работе, поддержать выход новых разработок можно здесь:
 
-- ☕ **Разовый донат (Карты РФ и мира):** https://app.lava.top/products/2efe8e50-986b-4e56-8cde-7cd244e12a5a/c66fa672-a206-433d-83b9-04632e91b699?currency=RUB
-- 💖 **Ежемесячная подписка (Lava.top):** https://app.lava.top/agsoft
-- ✈️ **Telegram-канал:** https://t.me/prompt_by_art
+- ☕ [Разовый донат (Карты РФ и мира)](https://app.lava.top/products/2efe8e50-986b-4e56-8cde-7cd244e12a5a/c66fa672-a206-433d-83b9-04632e91b699?currency=RUB)
+- 💖 [Ежемесячная подписка (Lava.top)](https://app.lava.top/agsoft)
+- ✈️ [Telegram-канал](https://t.me/prompt_by_art)
+
