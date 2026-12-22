@@ -6,7 +6,7 @@ AGSoft_Inpaint.py
 🖼️✂️AGSoft Inpaint Crop   — подготовка области к inpaint / outpaint.
 🖼️↔️AGSoft Outpaint      — расширение холста вокруг изображения.
 🖼️🧵AGSoft Inpaint Stitch — склейка результата с оригиналом без потери пикселей.
-Версия / Version: v12.22r13
+Версия / Version: v12.23
 Автор / Author: AGSoft
 Дата / Date: 23.12.2026
 ------------------------------------------------------------------------------
