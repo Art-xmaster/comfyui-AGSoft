@@ -109,8 +109,7 @@ except Exception:
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-# print("[AGSoft Inpaint] v12.23 loaded (plain Russian copy + mask highlight off the margins)")
-
+# print("[AGSoft Inpaint] v12.23r3 loaded (no temp trim, single brush decode, brush pixel cap)")
 NAMESPACE = "agsoft_inpaint"
 ALGO_SALT = "ags-inpaint-7"
 PAUSE_TIMEOUT = 300
@@ -118,7 +117,7 @@ PAUSE_SLEEP = 0.1
 PREVIEW_MAX_SIDE = 1400
 STITCH_PREVIEW_SIDE = 768
 PAINT_MAX_B64 = 12 * 1024 * 1024
-MAX_RUN_DIRS = 24
+PAINT_MAX_PIXELS = 40 * 1024 * 1024
 MAX_MODEL_SIDE = 8192
 MAX_CANVAS_SIDE = 16384
 MAX_MORPH = 512
@@ -503,33 +502,6 @@ def _run_dir(run_key: str) -> str:
         raise ValueError(_T("Run directory escapes temp.", "Каталог запуска вне temp."))
     os.makedirs(path, exist_ok=True)
     return path
-
-
-def _trim_runs() -> None:
-    """Keep the temp namespace small. / Держим namespace во temp компактным."""
-    try:
-        base = os.path.realpath(os.path.join(folder_paths.get_temp_directory(), NAMESPACE))
-        if not os.path.isdir(base):
-            return
-        entries = []
-        for name in os.listdir(base):
-            full = os.path.join(base, name)
-            if os.path.isdir(full):
-                entries.append((os.path.getmtime(full), full))
-        entries.sort()
-        while len(entries) > MAX_RUN_DIRS:
-            _, old = entries.pop(0)
-            for fname in os.listdir(old):
-                try:
-                    os.remove(os.path.join(old, fname))
-                except OSError as exc:
-                    logger.debug("[AGSoft Inpaint] trim file skipped: %s", exc)
-            try:
-                os.rmdir(old)
-            except OSError as exc:
-                logger.debug("[AGSoft Inpaint] trim dir skipped: %s", exc)
-    except Exception as exc:
-        logger.debug("[AGSoft Inpaint] trim failed: %s", exc)
 
 
 def _save_atomic(img: Image.Image, path: str, fmt: str, quality: int = 84) -> None:
@@ -1270,7 +1242,6 @@ def _publish_state(uid: str, kind: str, img: torch.Tensor, paint: torch.Tensor,
                 "off": [plan["off_x"], plan["off_y"]], "grow": list(plan["grow"]),
             }
         _STATE[uid] = state
-        _trim_runs()
     except Exception as exc:
         logger.warning("[AGSoft Inpaint] preview write failed: %s", exc)
 
@@ -1294,9 +1265,12 @@ def _store_paint(uid: str, data_url: str) -> bool:
         return False
     try:
         raw = base64.b64decode(data_url.split(",", 1)[1])
-        with Image.open(io.BytesIO(raw)) as probe:
-            probe.verify()
         with Image.open(io.BytesIO(raw)) as img:
+            # A small PNG can still unfold into a huge raster; cap it before convert.
+            # Маленький PNG всё равно может развернуться в огромный растр; лимит до convert.
+            if int(img.width) * int(img.height) > PAINT_MAX_PIXELS:
+                logger.warning("[AGSoft Inpaint] paint raster too large: %dx%d", img.width, img.height)
+                return False
             arr = np.asarray(img.convert("L"), dtype=np.float32) / 255.0
     except Exception as exc:
         logger.warning("[AGSoft Inpaint] paint decode failed: %s", exc)
@@ -2141,7 +2115,6 @@ class AGSoft_Inpaint_Stitch:
             "before": f"/agsoft/inpaint/file?node_id={uid}&kind=before&token={token}",
             "after": f"/agsoft/inpaint/file?node_id={uid}&kind=after&token={token}",
         }
-        _trim_runs()
         _notify(uid, "agsoft_inpaint_state")
 
 
