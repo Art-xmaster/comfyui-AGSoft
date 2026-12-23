@@ -6,6 +6,10 @@
 // JS-расширение для 🖼️✂️AGSoft Inpaint Crop, 🖼️↔️AGSoft Outpaint,
 // 🖼️🧵AGSoft Inpaint Stitch.
 //
+// ⚡ Own image source: the image input is optional. Upload / drop feeds the node's
+//   own image_name combo when no Load Image is connected, so the node runs alone.
+//   Свой источник: вход image опционален. Загрузка / дроп пишет в комбо image_name
+//   самой ноды, когда Load Image не подключён — нода работает самостоятельно.
 // ⚡ Mask highlight is a viewing aid: it never covers the new canvas margins and
 //   is OFF by default in Outpaint; while the brush is active it turns on itself.
 //   Подсветка маски — помощь при просмотре: не закрывает новые поля холста и в
@@ -29,7 +33,7 @@
 import { app } from "../../../scripts/app.js";
 import { api } from "../../../scripts/api.js";
 
-console.log("[AGSoft Inpaint] JS extension loaded v12.23 (plain Russian copy + highlight off the margins)");
+console.log("[AGSoft Inpaint] JS extension loaded v12.23r4 (optional image input + own file source)");
 
 const CROP_CLASS = "AGSoft_Inpaint_Crop";
 const OUTPAINT_CLASS = "AGSoft_Outpaint";
@@ -685,7 +689,7 @@ function attach(node, kind) {
         painting: false, erase: false, brush: 0.035, soft: 0.35, strokes: [],
         maskCanvas: null, maskDirty: true, maskVersion: 0, stroke: null,
         tintCanvas: null, tintKey: "", dirtyPaint: false, sentSig: "",
-        vals: values(node), lastSig: "", panelH: MIN_PANEL_H, baseHeight: 0,
+        vals: values(node), lastSig: "", lastSrcKey: "", panelH: MIN_PANEL_H, baseHeight: 0,
         lastClassicDraw: 0, timers: [], ro: null, dw: null,
         ratioChips: [], snapChips: [], anchorChips: [], swatches: [],
     };
@@ -777,8 +781,8 @@ function attach(node, kind) {
             + "Рисовать маску (B). Левая кнопка рисует, правая или Alt стирает. "
             + "Нажмите Queue, чтобы применить.");
         bUp = mkBtn(bar, "📁", "agi-icon",
-            "Load an image into the connected Load Image node.\n---\n"
-            + "Загрузить изображение в подключённую ноду Load Image.");
+            "Load an image into this node's picker, or into a connected Load Image.\n---\n"
+            + "Загрузить изображение в выбор этой ноды или в подключённый Load Image.");
         if (kind === "crop") {
             bFit = mkBtn(bar, "⤢", "agi-icon",
                 "Region mode: build the frame from the mask bounds (F).\n---\n"
@@ -1761,7 +1765,7 @@ function attach(node, kind) {
         else if (st.dragOver) text = "📥 Отпустите файл для загрузки";
         else if (st.waiting) text = "⏸ Пауза: настройте область и нажмите ▶";
         else if (kind === "stitch" && !st.after) text = "Запустите граф для сравнения «до / после» · ? справка";
-        else if (!st.img) text = "Подключите Load Image и нажмите Queue · ? справка";
+        else if (!st.img) text = "Выберите файл в image_name или подключите Load Image · ? справка";
         else if (st.dirtyPaint) text = "✏ Маска изменена — нажмите Queue";
         else if (st.painting) text = st.erase
             ? "🧽 Ластик · SOFT задаёт мягкость · ↶ отмена"
@@ -1775,7 +1779,8 @@ function attach(node, kind) {
         st.status.title = text;
         st.empty.textContent = kind === "stitch"
             ? "Запустите граф, чтобы увидеть «до / после».\n---\nRun the graph to see before / after."
-            : "Подключите Load Image и нажмите Queue.\n---\nConnect Load Image and press Queue.";
+            : "Выберите файл в image_name, задайте custom_path или подключите Load Image.\n---\n"
+                + "Pick image_name, set custom_path or connect Load Image.";
         if (kind === "stitch") {
             st.sizeLine.textContent = st.after
                 ? `📐 ${st.after.naturalWidth}×${st.after.naturalHeight} · разделитель ${Math.round(st.wipe * 100)}%`
@@ -2139,12 +2144,11 @@ function attach(node, kind) {
         node.setDirtyCanvas(true, true);
     });
 
+    // Upload / drop feeds the node itself when no Load Image is connected: the
+    // image input is optional, so the file lands in this node's image_name combo.
+    // Загрузка / дроп кормит саму ноду, когда Load Image не подключён: вход image
+    // опционален, поэтому файл попадает в комбо image_name этой ноды.
     if (bUp) bUp.addEventListener("click", () => {
-        const src = upstreamImage(node);
-        if (!src || !src.loader) {
-            st.flash("Сначала подключите Load Image");
-            return;
-        }
         getFileInput((file) => st.doUpload(file)).click();
     });
 
@@ -2160,6 +2164,14 @@ function attach(node, kind) {
                 src.widget.value = data.name;
                 if (typeof src.widget.callback === "function") src.widget.callback(data.name);
                 src.loader.setDirtyCanvas(true, true);
+            } else {
+                const own = (node.widgets || []).find((w) => w.name === "image_name");
+                if (own) {
+                    const vals = own.options && own.options.values;
+                    if (Array.isArray(vals) && !vals.includes(data.name)) vals.push(data.name);
+                    own.value = data.name;
+                    if (typeof own.callback === "function") own.callback(data.name);
+                }
             }
             st.loadImage(api.apiURL("/view?filename=" + encodeURIComponent(data.name) + "&type=input"), 0, 0);
             st.flash("✅ Загружено");
@@ -2202,6 +2214,38 @@ function attach(node, kind) {
         };
         im.onerror = () => { st.maskImg = null; };
         im.src = url;
+    };
+
+    // Own source preview: combo image_name is served by /view?type=input; an
+    // absolute custom_path is read by the server on Queue, so before the run we
+    // only announce it and let the server preview take over afterwards.
+    // Превью своего источника: комбо image_name отдаётся через /view?type=input;
+    // абсолютный custom_path читает сервер на Queue, поэтому до прогона только
+    // сообщаем о нём, а после прогона превью приходит с сервера.
+    st.sourceKey = () => {
+        const cp = String(st.vals.custom_path || "").trim();
+        const name = String(st.vals.image_name || "").trim();
+        return cp ? "path:" + cp : (name ? "name:" + name : "");
+    };
+
+    st.loadOwnSource = () => {
+        const cp = String(st.vals.custom_path || "").trim();
+        if (cp) {
+            st.img = null;
+            st.updateInfo();
+            st.draw();
+            st.flash("📂 custom_path задан — превью появится после Queue");
+            return;
+        }
+        const name = String(st.vals.image_name || "").trim();
+        if (name) {
+            const parts = name.split("/");
+            const file = parts.pop();
+            const sub = parts.join("/");
+            const url = "/view?filename=" + encodeURIComponent(file) + "&type=input"
+                + (sub ? "&subfolder=" + encodeURIComponent(sub) : "");
+            st.loadImage(api.apiURL(url), 0, 0);
+        }
     };
 
     st.poll = async () => {
@@ -2332,9 +2376,19 @@ function attach(node, kind) {
         st.vals = values(node);
         st.updateInfo();
         st.draw();
-        if (kind !== "stitch" && !st.img) {
-            const src = upstreamImage(node);
-            if (src) st.loadImage(src.url, 0, 0);
+        if (kind === "stitch") return;
+        const src = upstreamImage(node);
+        if (src) {
+            if (st.lastSrcKey !== "upstream") {
+                st.lastSrcKey = "upstream";
+                st.loadImage(src.url, 0, 0);
+            }
+            return;
+        }
+        const key = st.sourceKey();
+        if (key && key !== st.lastSrcKey) {
+            st.lastSrcKey = key;
+            st.loadOwnSource();
         }
     };
 
@@ -2521,7 +2575,16 @@ function attach(node, kind) {
     }, "init size"), 0));
     if (kind !== "stitch") {
         const src = upstreamImage(node);
-        if (src) st.loadImage(src.url, 0, 0);
+        if (src) {
+            st.lastSrcKey = "upstream";
+            st.loadImage(src.url, 0, 0);
+        } else {
+            const key = st.sourceKey();
+            if (key) {
+                st.lastSrcKey = key;
+                st.loadOwnSource();
+            }
+        }
     }
     node.setDirtyCanvas(true, true);
 }
