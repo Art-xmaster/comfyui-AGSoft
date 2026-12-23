@@ -1,23 +1,25 @@
 """
-==============================================================================
 AGSoft_Inpaint.py
-==============================================================================
 Ноды / Nodes:
 🖼️✂️AGSoft Inpaint Crop   — подготовка области к inpaint / outpaint.
 🖼️↔️AGSoft Outpaint      — расширение холста вокруг изображения.
 🖼️🧵AGSoft Inpaint Stitch — склейка результата с оригиналом без потери пикселей.
-Версия / Version: v12.23
+Версия / Version: v12.23r4
 Автор / Author: AGSoft
 Дата / Date: 23.12.2026
 ------------------------------------------------------------------------------
 Описание / Description:
 EN:
-    Crop takes IMAGE plus an optional MASK and context MASK. The mask can be
-    painted inside the node; the strokes live on the server per node id and
-    replace the connected mask until cleared. That painted mask is not a graph
-    input, so IS_CHANGED folds its fingerprint into the cache key. Two region
-    modes (mask, frame) and two crop scopes (region, canvas) cover inpainting and
-    canvas-style outpainting inside one node.
+    Crop takes an optional IMAGE plus an optional MASK and context MASK. The
+    picture can also come from the node itself: image_name picks a file from the
+    input folder, custom_path takes an absolute path. Priority is connected
+    tensor > custom_path > image_name, so a dropped file feeds the node directly
+    and no upstream Load Image is required. The mask can be painted inside the
+    node; the strokes live on the server per node id and replace the connected
+    mask until cleared. That painted mask is not a graph input, so IS_CHANGED
+    folds its fingerprint into the cache key, together with the file stamp.
+    Two region modes (mask, frame) and two crop scopes (region, canvas) cover
+    inpainting and canvas-style outpainting inside one node.
     Outpaint is a dedicated canvas node: it expands the picture into a larger
     canvas by margins, by a typed canvas size with an anchor, or by an aspect
     preset, and the on-canvas frame is dragged with the mouse on the multiple_of
@@ -31,12 +33,16 @@ EN:
     The mask highlight is a viewing aid only: it never covers the new margins,
     and in Outpaint it is off until the user asks for it.
 RU:
-    Crop принимает IMAGE и опциональные MASK и context MASK. Маску можно рисовать
-    прямо в ноде; штрихи хранятся на сервере по id ноды и заменяют подключённую
-    маску, пока их не очистят. Нарисованная маска не является входом графа,
-    поэтому IS_CHANGED подмешивает её отпечаток в ключ кэша. Два режима области
-    (mask, frame) и два режима кадра (region, canvas) покрывают и inpaint, и
-    расширение холста в одной ноде.
+    Crop принимает опциональный IMAGE и опциональные MASK и context MASK.
+    Картинку можно взять и в самой ноде: image_name выбирает файл из папки input,
+    custom_path принимает абсолютный путь. Приоритет: подключённый тензор >
+    custom_path > image_name, поэтому перетащенный файл кормит ноду напрямую и
+    вышестоящий Load Image не нужен. Маску можно рисовать прямо в ноде; штрихи
+    хранятся на сервере по id ноды и заменяют подключённую маску, пока их не
+    очистят. Нарисованная маска не является входом графа, поэтому IS_CHANGED
+    подмешивает её отпечаток в ключ кэша вместе с меткой файла.
+    Два режима области (mask, frame) и два режима кадра (region, canvas)
+    покрывают и inpaint, и расширение холста в одной ноде.
     Outpaint — отдельная нода холста: расширяет изображение в больший холст
     отступами, заданным размером холста с якорем или готовым соотношением сторон,
     а рамка на холсте перетаскивается мышью по сетке multiple_of. Новые поля
@@ -50,19 +56,20 @@ RU:
     Подсветка маски — только помощь при просмотре: она не закрывает новые поля,
     а в Outpaint выключена, пока пользователь не включит её сам.
 Возможности / Features:
+⚡ Own image source: connected tensor > custom_path > image_name combo.
+   Свой источник картинки: подключённый тензор > custom_path > комбо image_name.
 ⚡ Dedicated Outpaint node: typed canvas size with an anchor, or a draggable frame.
-  Отдельная нода Outpaint: заданный размер холста с якорем либо перетаскиваемая рамка.
+   Отдельная нода Outpaint: заданный размер холста с якорем либо перетаскиваемая рамка.
 ⚡ One grid multiple_of 1..256 (default 8) for parameter arrows and frame handles.
-  Единая сетка multiple_of 1..256 (по умолчанию 8) для стрелок параметров и ручек рамки.
+   Единая сетка multiple_of 1..256 (по умолчанию 8) для стрелок параметров и ручек рамки.
 ⚡ fill_mode = color by default plus a 24-colour palette next to the hex field.
-  fill_mode = color по умолчанию плюс палитра на 24 цвета рядом с полем hex.
+   fill_mode = color по умолчанию плюс палитра на 24 цвета рядом с полем hex.
 ⚡ Mask highlight never covers the new margins; off by default in Outpaint.
-  Подсветка маски не закрывает новые поля; в Outpaint выключена по умолчанию.
-⚡ The painted mask enters the cache key: the next Queue really re-runs the node.
-  Нарисованная маска входит в ключ кэша: следующий Queue действительно пересчитывает ноду.
+   Подсветка маски не закрывает новые поля; в Outpaint выключена по умолчанию.
+⚡ The painted mask and the file stamp enter the cache key: Queue really re-runs.
+   Нарисованная маска и метка файла входят в ключ кэша: Queue действительно пересчитывает.
 ⚡ Every IMAGE output is a real tensor: a cached graph cannot crash Save Image.
-  Каждый IMAGE-выход — настоящий тензор: кэш графа не роняет Save Image.
-==============================================================================
+   Каждый IMAGE-выход — настоящий тензор: кэш графа не роняет Save Image.
 """
 
 import asyncio
@@ -80,9 +87,10 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 import torch
 import torch.nn.functional as F
-from PIL import Image
+from PIL import Image, ImageOps
 
 import folder_paths
+import node_helpers
 
 try:
     import cv2
@@ -109,9 +117,10 @@ except Exception:
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-# print("[AGSoft Inpaint] v12.23r3 loaded (no temp trim, single brush decode, brush pixel cap)")
+# print("[AGSoft Inpaint] v12.23r4 loaded (optional image input + own file source)")
+
 NAMESPACE = "agsoft_inpaint"
-ALGO_SALT = "ags-inpaint-7"
+ALGO_SALT = "ags-inpaint-8"
 PAUSE_TIMEOUT = 300
 PAUSE_SLEEP = 0.1
 PREVIEW_MAX_SIDE = 1400
@@ -152,6 +161,17 @@ HELP: Dict[str, Any] = {
                       "контекст, умеет расширять холст за пределы изображения, выравнивает размер под "
                       "сетку модели и масштабирует. На выходе — вырезанное изображение, маска того же "
                       "размера и stitcher, который помнит, как вернуть результат обратно.",
+            },
+            {
+                "h": "Image source / Источник изображения",
+                "en": "The image input is optional. Priority: connected tensor > custom_path > "
+                      "image_name. Pick a file in image_name or drop it onto the node - no upstream "
+                      "Load Image is needed. custom_path takes an absolute path and wins over the "
+                      "combo. Editing the file itself also re-runs the node: its stamp is in the key.",
+                "ru": "Вход image опционален. Приоритет: подключённый тензор > custom_path > "
+                      "image_name. Выберите файл в image_name или перетащите его на ноду — "
+                      "вышестоящий Load Image не нужен. custom_path принимает абсолютный путь и "
+                      "важнее комбо. Правка самого файла тоже пересчитывает ноду: его метка в ключе.",
             },
             {
                 "h": "Canvas mode / Режим холста",
@@ -276,6 +296,15 @@ HELP: Dict[str, Any] = {
                       "картинка остаётся нетронутой. На выходе отдаёт готовый холст, маску того же "
                       "размера и данные stitcher. Нода предназначена только для расширения — для "
                       "обрезки используйте Inpaint Crop.",
+            },
+            {
+                "h": "Image source / Источник изображения",
+                "en": "The image input is optional. Priority: connected tensor > custom_path > "
+                      "image_name. Pick a file in image_name or drop it onto the node - the node works "
+                      "standalone, without Load Image. custom_path takes an absolute path.",
+                "ru": "Вход image опционален. Приоритет: подключённый тензор > custom_path > "
+                      "image_name. Выберите файл в image_name или перетащите его на ноду — нода "
+                      "работает самостоятельно, без Load Image. custom_path принимает абсолютный путь.",
             },
             {
                 "h": "Two ways to size the canvas / Два способа задать размер холста",
@@ -1151,6 +1180,78 @@ def _fast_sig(tensor: torch.Tensor) -> str:
     return digest.hexdigest()
 
 
+_INPUT_LIST_TTL = 5.0
+_input_list_cache: Dict[str, Any] = {"at": 0.0, "files": []}
+
+
+def _input_images() -> List[str]:
+    """Image names from input, briefly cached: INPUT_TYPES runs on every UI render.
+    Имена картинок из input с коротким кэшем: INPUT_TYPES зовётся на каждый рендер."""
+    now = time.time()
+    if now - float(_input_list_cache["at"]) < _INPUT_LIST_TTL:
+        return list(_input_list_cache["files"])
+    names: List[str] = []
+    try:
+        folder = folder_paths.get_input_directory()
+        names = [n for n in os.listdir(folder) if os.path.isfile(os.path.join(folder, n))]
+        names = sorted(folder_paths.filter_files_content_types(names, ["image"]))
+    except Exception as exc:
+        logger.debug("[AGSoft Inpaint] input listing skipped: %s", exc)
+    _input_list_cache["at"] = now
+    _input_list_cache["files"] = names
+    return list(names)
+
+
+def _source_path(custom_path: str, image_name: str) -> str:
+    """custom_path wins over the combo name. / custom_path важнее имени из комбо."""
+    raw = str(custom_path or "").strip()
+    if raw:
+        return os.path.abspath(raw)
+    name = str(image_name or "").strip()
+    return folder_paths.get_annotated_filepath(name) if name else ""
+
+
+def _source_stamp(custom_path: str, image_name: str) -> str:
+    """mtime + size for the cache key. / mtime + размер для ключа кэша."""
+    path = _source_path(custom_path, image_name)
+    if not path or not os.path.isfile(path):
+        return "none"
+    try:
+        info = os.stat(path)
+    except OSError as exc:
+        logger.debug("[AGSoft Inpaint] source stat skipped: %s", exc)
+        return "none"
+    return f"{int(info.st_mtime)}:{info.st_size}"
+
+
+def _load_image_file(path: str) -> torch.Tensor:
+    """Read a picture as [1,H,W,C] float32 0..1 with EXIF orientation applied.
+    Читает картинку в [1,H,W,C] float32 0..1 с учётом EXIF-ориентации."""
+    with node_helpers.pillow(Image.open, path) as src:
+        img = ImageOps.exif_transpose(src)
+        if img.mode not in ("RGB", "RGBA"):
+            img = img.convert("RGBA" if "transparency" in img.info else "RGB")
+        arr = np.asarray(img, dtype=np.float32) / 255.0
+    if arr.ndim == 2:
+        arr = np.stack([arr] * 3, axis=-1)
+    return torch.from_numpy(arr).unsqueeze(0)
+
+
+def _resolve_image(image: Optional[torch.Tensor], custom_path: str, image_name: str) -> torch.Tensor:
+    """Priority: connected tensor > custom_path > combo name.
+    Приоритет: подключённый тензор > custom_path > имя из комбо."""
+    if image is not None:
+        return _norm_image(image)
+    path = _source_path(custom_path, image_name)
+    if not path or not os.path.isfile(path):
+        raise ValueError(_T(
+            "No image: connect the image input, drop a file onto the node, "
+            "pick image_name or set custom_path.",
+            "Нет изображения: подключите вход image, перетащите файл на ноду, "
+            "выберите image_name или задайте custom_path."))
+    return _norm_image(_load_image_file(path))
+
+
 _STATE: Dict[str, Dict[str, Any]] = {}
 _LIVE: Dict[str, str] = {}
 _GO: Dict[str, bool] = {}
@@ -1187,13 +1288,15 @@ def _paint_source(uid: str, mask: Optional[torch.Tensor], n: int, ih: int, iw: i
 
 
 def _cache_key(unique_id: Any, kwargs: Dict[str, Any]) -> str:
-    """Cache key: widget values + the painted mask that is not a graph input."""
+    """Cache key: widget values + painted mask + file source stamp."""
     uid = str(unique_id) if unique_id is not None else ""
     parts = [ALGO_SALT, "paint=" + _PAINT_SIG.get(uid, "none")]
     for name in sorted(kwargs):
         value = kwargs[name]
         if isinstance(value, (str, int, float, bool)):
             parts.append(f"{name}={value}")
+    parts.append("src=" + _source_stamp(str(kwargs.get("custom_path", "")),
+                                        str(kwargs.get("image_name", ""))))
     live = _LIVE.get(uid)
     if live:
         parts.append("live=" + live)
@@ -1407,10 +1510,12 @@ class AGSoft_Inpaint_Crop:
 
     DESCRIPTION = (
         "Cuts out the area around a mask or a frame, lets you paint the mask in the node, and in "
-        "canvas scope the on-canvas frame is dragged on the multiple_of grid. "
+        "canvas scope the on-canvas frame is dragged on the multiple_of grid. The image input is "
+        "optional: image_name or custom_path feeds the node directly. "
         "Press ? (top right) for the full guide.\n---\n"
         "Вырезает область по маске или рамке, маску можно рисовать прямо в ноде; в режиме canvas "
-        "рамка холста перетаскивается мышью по сетке multiple_of. "
+        "рамка холста перетаскивается мышью по сетке multiple_of. Вход image опционален: "
+        "image_name или custom_path кормит ноду напрямую. "
         "Нажмите ? (справа сверху) — подробное руководство."
     )
     CATEGORY = "AGSoft/Inpainting"
@@ -1437,8 +1542,6 @@ class AGSoft_Inpaint_Crop:
     def INPUT_TYPES(cls) -> Dict[str, Any]:
         return {
             "required": {
-                "image": ("IMAGE", {"tooltip": _T(
-                    "Source frames [N,H,W,C].", "Исходные кадры [N,H,W,C].")}),
                 "region_mode": (REGION_MODES, {"default": "mask", "tooltip": _T(
                     "mask: the mask defines the repaint area and the cut-out. frame: the drawn frame "
                     "is the cut-out window, a mask (if any) limits painting inside it.",
@@ -1541,6 +1644,15 @@ class AGSoft_Inpaint_Crop:
                     "gpu ускоряет размытие, морфологию и interpolate.")}),
             },
             "optional": {
+                "image": ("IMAGE", {"tooltip": _T(
+                    "Connected frames win over the file source below.",
+                    "Подключённые кадры важнее файлового источника ниже.")}),
+                "image_name": ([""] + _input_images(), {"default": "", "tooltip": _T(
+                    "Picture from the input folder. Drop a file onto the node to add it here.",
+                    "Картинка из папки input. Перетащите файл на ноду, чтобы добавить его сюда.")}),
+                "custom_path": ("STRING", {"default": "", "tooltip": _T(
+                    "Absolute path to a picture; wins over image_name.",
+                    "Абсолютный путь к картинке; важнее image_name.")}),
                 "mask": ("MASK", {"tooltip": _T(
                     "Area to repaint. A mask painted in the node replaces it.",
                     "Область перерисовки. Маска, нарисованная в ноде, заменяет её.")}),
@@ -1572,7 +1684,7 @@ class AGSoft_Inpaint_Crop:
             out.append(m.clamp(0.0, 1.0))
         return torch.stack(out, dim=0)
 
-    def crop(self, image: torch.Tensor, region_mode: str = "mask", crop_scope: str = "region",
+    def crop(self, region_mode: str = "mask", crop_scope: str = "region",
              crop_coords: str = "[]", padding: int = 32, feathering: int = 16,
              multiple_of: str = "8", force_square: bool = False, outpaint: bool = False,
              extend_left: int = 0, extend_right: int = 0, extend_top: int = 0, extend_bottom: int = 0,
@@ -1583,9 +1695,11 @@ class AGSoft_Inpaint_Crop:
              mask_expand: int = 0, mask_blur: int = 0, mask_fill_holes: bool = False,
              mask_invert: bool = False, mask_threshold: float = 0.01, mask_region: str = "all",
              pause_for_crop: bool = False, device_mode: str = "cpu",
+             image_name: str = "", custom_path: str = "",
+             image: Optional[torch.Tensor] = None,
              mask: Optional[torch.Tensor] = None, context_mask: Optional[torch.Tensor] = None,
              unique_id: Any = None) -> Tuple:
-        img = _norm_image(image)
+        img = _resolve_image(image, custom_path, image_name)
         n, ih, iw, _ = img.shape
         dev = _device(device_mode)
         uid = str(unique_id) if unique_id is not None else ""
@@ -1723,12 +1837,14 @@ class AGSoft_Outpaint:
 
     DESCRIPTION = (
         "Expands the canvas around the image: a typed canvas size with an anchor, margins, or a "
-        "draggable canvas frame on the multiple_of grid. The new margins are filled and masked for "
-        "the sampler; the stitcher lets Inpaint Stitch restore the original pixel for pixel. "
+        "draggable canvas frame on the multiple_of grid. The image input is optional: image_name or "
+        "custom_path feeds the node directly. The new margins are filled and masked for the sampler; "
+        "the stitcher lets Inpaint Stitch restore the original pixel for pixel. "
         "Press ? (top right) for the full guide.\n---\n"
         "Расширяет холст вокруг изображения: заданный размер с якорем, отступы либо перетаскиваемая "
-        "рамка холста по сетке multiple_of. Новые поля заливаются и помечаются маской для сэмплера; "
-        "stitcher позволяет Inpaint Stitch вернуть оригинал пиксель в пиксель. "
+        "рамка холста по сетке multiple_of. Вход image опционален: image_name или custom_path кормит "
+        "ноду напрямую. Новые поля заливаются и помечаются маской для сэмплера; stitcher позволяет "
+        "Inpaint Stitch вернуть оригинал пиксель в пиксель. "
         "Нажмите ? (справа сверху) — подробное руководство."
     )
     CATEGORY = "AGSoft/Inpainting"
@@ -1757,8 +1873,6 @@ class AGSoft_Outpaint:
     def INPUT_TYPES(cls) -> Dict[str, Any]:
         return {
             "required": {
-                "image": ("IMAGE", {"tooltip": _T(
-                    "Source frames [N,H,W,C].", "Исходные кадры [N,H,W,C].")}),
                 "canvas_width": ("INT", {"default": 0, "min": 0, "max": MAX_CANVAS_SIDE, "step": 8,
                                          "tooltip": _T(
                     "Target canvas width. 0 = use the margins below. A value below the picture width "
@@ -1844,6 +1958,15 @@ class AGSoft_Outpaint:
                     "gpu ускоряет размытие, морфологию и interpolate.")}),
             },
             "optional": {
+                "image": ("IMAGE", {"tooltip": _T(
+                    "Connected frames win over the file source below.",
+                    "Подключённые кадры важнее файлового источника ниже.")}),
+                "image_name": ([""] + _input_images(), {"default": "", "tooltip": _T(
+                    "Picture from the input folder. Drop a file onto the node to add it here.",
+                    "Картинка из папки input. Перетащите файл на ноду, чтобы добавить его сюда.")}),
+                "custom_path": ("STRING", {"default": "", "tooltip": _T(
+                    "Absolute path to a picture; wins over image_name.",
+                    "Абсолютный путь к картинке; важнее image_name.")}),
                 "mask": ("MASK", {"tooltip": _T(
                     "Extra area to repaint INSIDE the picture. A mask painted in the node replaces "
                     "it. The new margins are marked regardless.",
@@ -1858,7 +1981,7 @@ class AGSoft_Outpaint:
         """The painted mask is not a graph input, so it must enter the cache key."""
         return _cache_key(unique_id, kwargs)
 
-    def outpaint(self, image: torch.Tensor, canvas_width: int = 0, canvas_height: int = 0,
+    def outpaint(self, canvas_width: int = 0, canvas_height: int = 0,
                  anchor: str = "center", extend_left: int = 0, extend_right: int = 0,
                  extend_top: int = 0, extend_bottom: int = 0, fit_ratio: str = "off",
                  multiple_of: str = "8", fill_mode: str = "color", fill_color: str = "#000000",
@@ -1866,9 +1989,10 @@ class AGSoft_Outpaint:
                  mask_invert: bool = False, mask_threshold: float = 0.01,
                  upscale_mode: str = "disabled", target_width: int = 1024, target_height: int = 1024,
                  scale_factor: float = 1.5, megapixels: float = 1.0, upscale_method: str = "lanczos",
-                 device_mode: str = "cpu", mask: Optional[torch.Tensor] = None,
+                 device_mode: str = "cpu", image_name: str = "", custom_path: str = "",
+                 image: Optional[torch.Tensor] = None, mask: Optional[torch.Tensor] = None,
                  unique_id: Any = None) -> Tuple:
-        img = _norm_image(image)
+        img = _resolve_image(image, custom_path, image_name)
         n, ih, iw, _ = img.shape
         dev = _device(device_mode)
         uid = str(unique_id) if unique_id is not None else ""
