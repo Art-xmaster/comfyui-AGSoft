@@ -36,7 +36,7 @@
 import { app } from "../../../scripts/app.js";
 import { api } from "../../../scripts/api.js";
 
-console.log("[AGSoft Inpaint] JS extension loaded v12.25r3 (single rotation + rotate handle + stroke reprojection + drag continuity)");
+console.log("[AGSoft Inpaint] JS extension loaded v12.25r5 (rotate knob on the left + drag the picture inside the canvas)");
 
 const CROP_CLASS = "AGSoft_Inpaint_Crop";
 const OUTPAINT_CLASS = "AGSoft_Outpaint";
@@ -69,6 +69,10 @@ const TAU = Math.PI * 2;
 const ROT_OFF = 26;
 const ROT_MAGNET = 2;
 const ROT_SHIFT = 15;
+const ROT_POS = 0.25;
+const ROT_GAP = 30;
+const ROT_BAND = 34;
+const ROT_HIT = 10;
 const RESTORE_TICKS = [0, 60, 180, 420];
 const RESTORE_LOCK_MS = 1200;
 const PATH_DEBOUNCE_MS = 450;
@@ -132,6 +136,7 @@ const livePanels = new Set();
 const controllers = new Set();
 const drag = {
     st: null, kind: "", sx: 0, sy: 0, rect: null, pan: null, box: null, target: "", rot: null,
+    spx: 0, spy: 0, hold: null,
 };
 let globalBound = false;
 let stylesDone = false;
@@ -1689,10 +1694,8 @@ function attach(node, kind) {
         + "работы кисти подсветка включается сама."
         + (kind === "outpaint" ? " Здесь по умолчанию выключена." : " Здесь по умолчанию включена.");
 
-    const ROT_TIP = "Drag the round handle above the picture to rotate: 1 degree, Shift = 15, "
-        + "right angles are magnetic (Alt disables). Q = +90, H = flip, , and . = 1 degree.\n---\n"
-        + "Тяните круглую ручку над картинкой для поворота: 1 градус, Shift = 15, прямые углы "
-        + "намагничены (Alt отключает). Q = +90, H = отражение, , и . = 1 градус.";
+    const ROT_TIP = "Rotate: drag the knob · Shift 15° · Q +90 · H flip\n---\n"
+        + "Поворот: тяните ручку · Shift 15° · Q +90 · H отражение";
 
     if (kind !== "stitch") {
         bPaint = mkBtn(bar, "🖌", "agi-icon",
@@ -2513,17 +2516,55 @@ function attach(node, kind) {
         ctx.textBaseline = "alphabetic";
     };
 
-    // Rotate handle: a stem above the picture plus a knob, clamped into the stage.
-    // Ручка поворота: ножка над картинкой и knob, ограниченные сценой.
+    // The knob belongs to the frame being edited: canvas, cyan frame or picture.
+    // Ручка принадлежит редактируемой рамке: холст, голубая рамка или картинка.
+    st.rotRect = () => {
+        const d = st.disp;
+        if (!d || !d.plan) return null;
+        const p = d.plan;
+        if (p.canvasScope && st.canvasActive()) {
+            return { x: d.dx, y: d.dy, w: p.cw * d.scale, h: p.ch * d.scale };
+        }
+        if (String(st.vals.region_mode || "mask") === "frame" && st.rect.w > 0) {
+            return {
+                x: d.dx + (st.rect.x + p.ox) * d.scale,
+                y: d.dy + (st.rect.y + p.oy) * d.scale,
+                w: st.rect.w * d.scale,
+                h: st.rect.h * d.scale,
+            };
+        }
+        return {
+            x: d.dx + p.ox * d.scale,
+            y: d.dy + p.oy * d.scale,
+            w: st.imgW * d.scale,
+            h: st.imgH * d.scale,
+        };
+    };
+
+    // Three quarters across the top edge sits midway between the middle and the
+    // corner handle, so the knob covers neither and steals neither hit.
+    // Три четверти верхней грани — середина между средним и угловым хэндлом,
+    // поэтому ручка их не перекрывает и не перехватывает.
     st.rotHandle = () => {
         const d = st.disp;
-        if (!d || !d.plan || !st.imgW || !st.imgH) return null;
+        const r = st.rotRect();
+        if (!d || !d.plan || !r || !st.imgW || !st.imgH) return null;
         const p = d.plan;
         const cx = d.dx + (p.ox + st.imgW / 2) * d.scale;
         const cy = d.dy + (p.oy + st.imgH / 2) * d.scale;
-        const topY = d.dy + p.oy * d.scale;
-        const hy = Math.max(11, topY - ROT_OFF);
-        return { x: cx, y: hy, cx, cy, topY };
+        const gapMid = r.w * Math.abs(ROT_POS - 0.5);
+        const gapEnd = r.w * Math.min(ROT_POS, 1 - ROT_POS);
+        let x = r.x + r.w * ROT_POS;
+        let off = ROT_OFF;
+        // A narrow frame gives no horizontal clearance: lift the knob instead.
+        // Узкая рамка не даёт зазора по горизонтали — поднимаем ручку выше.
+        if (Math.min(gapMid, gapEnd) < ROT_GAP) {
+            x = r.x + Math.min(ROT_GAP, r.w / 2);
+            off = ROT_OFF + 22;
+        }
+        const stageW = Math.max(1, st.stage.clientWidth || 300);
+        x = clamp(x, 12, Math.max(12, stageW - 12));
+        return { x, y: Math.max(11, r.y - off), cx, cy, topY: r.y };
     };
 
     st.drawRotHandle = () => {
@@ -2550,7 +2591,16 @@ function attach(node, kind) {
         ctx.lineWidth = 1.4;
         ctx.stroke();
         ctx.restore();
-        if (active) st.badge(st.angleNow() + "°", h.x, Math.max(11, h.y - 18), "#ffd166");
+        if (active) {
+            const stageW = Math.max(1, st.stage.clientWidth || 300);
+            const text = st.angleNow() + "°";
+            ctx.font = "bold 11px system-ui";
+            const half = (ctx.measureText(text).width + 10) / 2;
+            const left = h.x - half - 14;
+            const bx = left - half >= 4 ? left : h.x + half + 14;
+            st.badge(text, clamp(bx, half + 4, Math.max(half + 4, stageW - half - 4)),
+                h.y, "#ffd166");
+        }
     };
 
     st.draw = () => {
@@ -2575,9 +2625,28 @@ function attach(node, kind) {
             return;
         }
         st.empty.style.display = "none";
-        const scale = Math.min(w / plan.cw, h / plan.ch) * st.view.zoom;
+        // A top band keeps the knob and its badge inside the stage; the bottom
+        // reserve keeps the picture clear of the zoom / grid strip.
+        // Верхняя полоса держит ручку и бейдж внутри сцены; нижний резерв
+        // уводит картинку от строки зума и сетки.
+        const topBand = st.painting ? 0 : ROT_BAND;
+        const usable = Math.max(24, h - topBand - 22);
+        let scale = Math.min(w / plan.cw, usable / plan.ch) * st.view.zoom;
+        let dx = (w - plan.cw * scale) / 2 + st.view.px;
+        let dy = topBand + (usable - plan.ch * scale) / 2 + st.view.py;
+        // While the canvas is dragged the view is frozen, so the frame edge and
+        // the picture follow the pointer 1:1 instead of chasing a re-fitting view.
+        // Пока холст тянут, вид заморожен: грань и картинка идут за курсором 1:1,
+        // а не догоняют пересчитывающийся вид.
+        if (drag.st === st && drag.target === "canvas") {
+            if (!drag.hold) drag.hold = { scale, dx, dy };
+            scale = drag.hold.scale;
+            dx = drag.hold.dx;
+            dy = drag.hold.dy;
+        } else if (!drag.st) {
+            drag.hold = null;
+        }
         const dw = plan.cw * scale, dh = plan.ch * scale;
-        const dx = (w - dw) / 2 + st.view.px, dy = (h - dh) / 2 + st.view.py;
         st.disp = { dx, dy, scale, plan };
         const fill = normHex(st.vals.fill_color) || "#000000";
         if (plan.extended) {
@@ -2787,7 +2856,7 @@ function attach(node, kind) {
         const p = st.local(clientX, clientY);
         if (!p) return null;
         const rh = st.rotHandle();
-        if (rh && Math.hypot(p.x - rh.x, p.y - rh.y) <= HANDLE_T) {
+        if (rh && Math.hypot(p.x - rh.x, p.y - rh.y) <= ROT_HIT) {
             return { kind: "rotate", target: "rotate" };
         }
         const names = ["nw", "n", "ne", "e", "se", "s", "sw", "w"];
@@ -2979,7 +3048,7 @@ function attach(node, kind) {
             ? "🧽 Ластик · SOFT задаёт мягкость · ↶ отмена"
             : "🖌 Кольцо — это кисть · правая кнопка стирает · ↶ отмена";
         else if (st.canvasActive()) {
-            text = "🖱 Рамка холста · ручка сверху = поворот · шаг " + st.grid() + " · ? справка";
+            text = "🖱 Грань = размер · внутри = двигать картинку · шаг " + st.grid();
         } else if (canvasScope) text = "🖼 Режим canvas: включите outpaint, чтобы расширить холст";
         else if (mode === "frame") text = "🖱 Голубая рамка · ручка сверху = поворот · ? справка";
         else text = "🖱 Режим mask · ручка сверху = поворот · C — режим холста";
@@ -3187,17 +3256,33 @@ function attach(node, kind) {
         const dx = m.x - drag.sx, dy = m.y - drag.sy;
         if (drag.target === "canvas") {
             const b = drag.box;
-            if (!b) return;
+            const d = st.disp;
+            const p = st.local(e.clientX, e.clientY);
+            if (!b || !d || !p) return;
+            // Screen delta over the held scale: the image origin travels with the
+            // margins, so an image-space delta would feed back into itself.
+            // Экранная дельта на зафиксированный масштаб: начало координат картинки
+            // едет вместе с отступами, и дельта в них замкнулась бы сама на себя.
+            const k = Math.max(1e-6, d.scale);
+            const cdx = (p.x - drag.spx) / k;
+            const cdy = (p.y - drag.spy) / k;
             const dir = drag.kind;
             if (dir === "move") {
-                st.setMargins(b.el - dx, b.er + dx, b.et - dy, b.eb + dy);
+                // A move slides the picture inside a fixed canvas: the sum of the
+                // opposite margins stays constant, so the canvas never resizes.
+                // Перемещение скользит картинкой внутри неизменного холста: сумма
+                // противоположных полей постоянна, поэтому холст не меняет размер.
+                const g = st.grid();
+                const sx = clamp(snapTo(cdx, g), -b.el, b.er);
+                const sy = clamp(snapTo(cdy, g), -b.et, b.eb);
+                st.setMargins(b.el + sx, b.er - sx, b.et + sy, b.eb - sy);
                 return;
             }
             let el = b.el, er = b.er, et = b.et, eb = b.eb;
-            if (dir.includes("w")) el = clamp(b.el - dx, 0, MAX_MARGIN);
-            if (dir.includes("e")) er = clamp(b.er + dx, 0, MAX_MARGIN);
-            if (dir.includes("n")) et = clamp(b.et - dy, 0, MAX_MARGIN);
-            if (dir.includes("s")) eb = clamp(b.eb + dy, 0, MAX_MARGIN);
+            if (dir.includes("w")) el = clamp(b.el - cdx, 0, MAX_MARGIN);
+            if (dir.includes("e")) er = clamp(b.er + cdx, 0, MAX_MARGIN);
+            if (dir.includes("n")) et = clamp(b.et - cdy, 0, MAX_MARGIN);
+            if (dir.includes("s")) eb = clamp(b.eb + cdy, 0, MAX_MARGIN);
             st.setMargins(el, er, et, eb);
             return;
         }
@@ -3298,22 +3383,30 @@ function attach(node, kind) {
             // Freeze the visible geometry first, then release the ratio: the frame
             // keeps its size and the mouse takes over without a jump.
             // Сначала фиксируем видимую геометрию, потом снимаем пропорцию: рамка
-            // сохраняет размер, и мышь接管 без скачка.
+            // сохраняет размер, и мышь берёт управление без скачка.
             const frozen = st.freezeGeometry();
             const hadRatio = String(values(node).fit_ratio || "off") !== "off";
+            const box = frozen || st.margins();
+            const p0 = st.local(e.clientX, e.clientY) || { x: 0, y: 0 };
             drag.st = st;
             drag.kind = hit.kind;
             drag.target = "canvas";
-            drag.box = frozen || st.margins();
+            drag.box = box;
+            drag.spx = p0.x;
+            drag.spy = p0.y;
+            drag.hold = null;
             const m2 = st.toImage(e.clientX, e.clientY) || m;
             drag.sx = m2.x;
             drag.sy = m2.y;
             stage.style.cursor = CURSORS[hit.kind] || "crosshair";
             if (hadRatio) st.flash("Пропорции зафиксированы в отступах");
+            else if (hit.kind === "move" && !(box.el || box.er || box.et || box.eb)) {
+                st.flash("Холст равен картинке — сначала растяните рамку");
+            }
+            st.draw();
             e.preventDefault();
             return;
-        }
-        if (String(st.vals.region_mode || "mask") !== "frame") {
+        }        if (String(st.vals.region_mode || "mask") !== "frame") {
             st.flash("Режим mask: C — холст, ⛶ — рамка");
             return;
         }
