@@ -4,70 +4,73 @@ AGSoft_Inpaint.py
 🖼️✂️AGSoft Inpaint Crop   — подготовка области к inpaint / outpaint.
 🖼️↔️AGSoft Outpaint      — расширение холста вокруг изображения.
 🖼️🧵AGSoft Inpaint Stitch — склейка результата с оригиналом без потери пикселей.
-Версия / Version: v12.23r4
+Версия / Version: v12.25r2
 Автор / Author: AGSoft
-Дата / Date: 23.12.2026
-------------------------------------------------------------------------------
+Дата / Date: 25.12.2026
 Описание / Description:
 EN:
     Crop takes an optional IMAGE plus an optional MASK and context MASK. The
     picture can also come from the node itself: image_name picks a file from the
-    input folder, custom_path takes an absolute path. Priority is connected
-    tensor > custom_path > image_name, so a dropped file feeds the node directly
-    and no upstream Load Image is required. The mask can be painted inside the
-    node; the strokes live on the server per node id and replace the connected
-    mask until cleared. That painted mask is not a graph input, so IS_CHANGED
-    folds its fingerprint into the cache key, together with the file stamp.
-    Two region modes (mask, frame) and two crop scopes (region, canvas) cover
-    inpainting and canvas-style outpainting inside one node.
+    input folder and carries its own upload row, custom_path takes an absolute
+    path. Priority is connected tensor > custom_path > image_name, so a dropped
+    or uploaded file feeds the node directly and no upstream Load Image is
+    required.
+    The source is oriented before any geometry: rotate (angle_degrees or a
+    rotation_preset) then flip (horizontal / vertical). The input mask and the
+    context mask follow the same transform, so the box, the canvas and the
+    stitcher all live in one oriented space. A mask painted with the brush is
+    authored on the oriented preview and is used as is.
+    The mask can be painted inside the node; the strokes live on the server per
+    node id and replace the connected mask until cleared. That painted mask is
+    not a graph input, so IS_CHANGED folds its fingerprint into the cache key,
+    together with the file stamp.
     Outpaint is a dedicated canvas node: it expands the picture into a larger
     canvas by margins, by a typed canvas size with an anchor, or by an aspect
     preset, and the on-canvas frame is dragged with the mouse on the multiple_of
-    grid. The new margins are filled with fill_mode and marked as the area to
-    paint; an optional MASK adds areas to repaint inside the picture. It emits
-    the canvas image, the matching mask and a stitcher: wiring that stitcher into
-    Inpaint Stitch with output_size = extended puts the ORIGINAL pixels back
-    pixel for pixel, so only the generated margins come from the model.
-    Stitch rescales the generated result back, optionally matches its color to
-    the untouched ring around the mask, blends it and writes only that area.
-    The mask highlight is a viewing aid only: it never covers the new margins,
-    and in Outpaint it is off until the user asks for it.
+    grid. It emits the canvas image, the matching mask and a stitcher: wiring
+    that stitcher into Inpaint Stitch with output_size = extended puts the
+    ORIGINAL pixels back pixel for pixel.
+    The server also lists input and output images for the thumbnail picker,
+    generates small cached WebP thumbnails in temp, imports a picture from
+    output/temp into input, and makes an external custom_path viewable.
 RU:
     Crop принимает опциональный IMAGE и опциональные MASK и context MASK.
-    Картинку можно взять и в самой ноде: image_name выбирает файл из папки input,
-    custom_path принимает абсолютный путь. Приоритет: подключённый тензор >
-    custom_path > image_name, поэтому перетащенный файл кормит ноду напрямую и
-    вышестоящий Load Image не нужен. Маску можно рисовать прямо в ноде; штрихи
-    хранятся на сервере по id ноды и заменяют подключённую маску, пока их не
-    очистят. Нарисованная маска не является входом графа, поэтому IS_CHANGED
-    подмешивает её отпечаток в ключ кэша вместе с меткой файла.
-    Два режима области (mask, frame) и два режима кадра (region, canvas)
-    покрывают и inpaint, и расширение холста в одной ноде.
+    Картинку можно взять и в самой ноде: image_name выбирает файл из папки input
+    и имеет собственный ряд загрузки, custom_path принимает абсолютный путь.
+    Приоритет: подключённый тензор > custom_path > image_name, поэтому
+    перетащенный или загруженный файл кормит ноду напрямую и вышестоящий
+    Load Image не нужен.
+    Источник ориентируется до всякой геометрии: поворот (angle_degrees или
+    rotation_preset), затем отражение (horizontal / vertical). Входная маска и
+    context mask идут тем же преобразованием, поэтому кадр, холст и stitcher
+    живут в одном ориентированном пространстве. Маска, нарисованная кистью,
+    создаётся на ориентированном превью и используется как есть.
+    Маску можно рисовать прямо в ноде; штрихи хранятся на сервере по id ноды и
+    заменяют подключённую маску, пока их не очистят. Нарисованная маска не
+    является входом графа, поэтому IS_CHANGED подмешивает её отпечаток в ключ
+    кэша вместе с меткой файла.
     Outpaint — отдельная нода холста: расширяет изображение в больший холст
     отступами, заданным размером холста с якорем или готовым соотношением сторон,
-    а рамка на холсте перетаскивается мышью по сетке multiple_of. Новые поля
-    заливаются через fill_mode и помечаются как область перерисовки; вход MASK
-    добавляет области для перерисовки внутри самого изображения. На выходе —
+    а рамка на холсте перетаскивается мышью по сетке multiple_of. На выходе —
     изображение холста, маска того же размера и stitcher: если подать его в
     Inpaint Stitch с output_size = extended, исходные пиксели вернутся пиксель в
-    пиксель, и от нейросети останутся только дорисованные поля.
-    Stitch возвращает результат к исходному разрешению, при желании подгоняет
-    цвет под нетронутую область вокруг маски, смешивает и пишет только её.
-    Подсветка маски — только помощь при просмотре: она не закрывает новые поля,
-    а в Outpaint выключена, пока пользователь не включит её сам.
+    пиксель.
+    Сервер также отдаёт списки изображений input и output для окна эскизов,
+    генерирует уменьшенные WebP-эскизы с кэшем в temp, импортирует картинку из
+    output/temp в input и делает внешний custom_path доступным для просмотра.
 Возможности / Features:
+⚡ Upload row on image_name: pick a file from disk without leaving the node.
+   Ряд загрузки у image_name: выбрать файл с диска, не выходя из ноды.
+⚡ Rotate + flip before geometry: image, mask and context stay in sync.
+   Поворот + отражение до геометрии: картинка, маска и контекст не расходятся.
+⚡ Thumbnail picker backend: input/output listing, cached WebP, import to input.
+   Бэкенд эскизов: списки input/output, кэш WebP, импорт в input.
 ⚡ Own image source: connected tensor > custom_path > image_name combo.
    Свой источник картинки: подключённый тензор > custom_path > комбо image_name.
-⚡ Dedicated Outpaint node: typed canvas size with an anchor, or a draggable frame.
-   Отдельная нода Outpaint: заданный размер холста с якорем либо перетаскиваемая рамка.
 ⚡ One grid multiple_of 1..256 (default 8) for parameter arrows and frame handles.
    Единая сетка multiple_of 1..256 (по умолчанию 8) для стрелок параметров и ручек рамки.
-⚡ fill_mode = color by default plus a 24-colour palette next to the hex field.
-   fill_mode = color по умолчанию плюс палитра на 24 цвета рядом с полем hex.
 ⚡ Mask highlight never covers the new margins; off by default in Outpaint.
    Подсветка маски не закрывает новые поля; в Outpaint выключена по умолчанию.
-⚡ The painted mask and the file stamp enter the cache key: Queue really re-runs.
-   Нарисованная маска и метка файла входят в ключ кэша: Queue действительно пересчитывает.
 ⚡ Every IMAGE output is a real tensor: a cached graph cannot crash Save Image.
    Каждый IMAGE-выход — настоящий тензор: кэш графа не роняет Save Image.
 """
@@ -80,6 +83,7 @@ import json
 import logging
 import math
 import os
+import shutil
 import time
 import uuid
 from typing import Any, Dict, List, Optional, Tuple
@@ -117,10 +121,10 @@ except Exception:
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-# print("[AGSoft Inpaint] v12.23r4 loaded (optional image input + own file source)")
+# print("[AGSoft Inpaint] v12.25r2 loaded (native upload row on image_name)")
 
 NAMESPACE = "agsoft_inpaint"
-ALGO_SALT = "ags-inpaint-8"
+ALGO_SALT = "ags-inpaint-9"
 PAUSE_TIMEOUT = 300
 PAUSE_SLEEP = 0.1
 PREVIEW_MAX_SIDE = 1400
@@ -134,6 +138,27 @@ MAX_MARGIN = 4096
 FILE_CHUNK = 1024 * 1024
 LOOPBACK = ("127.0.0.1", "::1", "localhost")
 
+PREVIEW_PREFIX = "agsoft_inpaint_preview_"
+THUMB_DIR = "agsoft_inpaint_thumbs"
+THUMB_SIZES = (128, 256, 384)
+THUMB_TTL = 7 * 24 * 3600
+THUMB_CLEAN_EVERY = 600.0
+THUMBS_LIMIT = 6000
+THUMBS_SCAN_LIMIT = 20000
+THUMBS_DEPTH = 4
+THUMBS_TTL = 5.0
+INPUT_LIST_TTL = 5.0
+
+IMAGE_EXTS = (
+    ".png", ".jpg", ".jpeg", ".jfif", ".webp", ".gif",
+    ".bmp", ".tif", ".tiff", ".ico", ".avif",
+)
+PIL_EXT_MAP = {
+    "png": ".png", "jpeg": ".jpg", "jpg": ".jpg", "gif": ".gif",
+    "webp": ".webp", "bmp": ".bmp", "tiff": ".tiff", "tif": ".tiff",
+    "ico": ".ico", "mpo": ".jpg", "avif": ".avif",
+}
+
 RATIOS: Dict[str, Tuple[int, int]] = {
     "1:1": (1, 1), "3:2": (3, 2), "2:3": (2, 3), "4:3": (4, 3), "3:4": (3, 4),
     "16:9": (16, 9), "9:16": (9, 16), "21:9": (21, 9), "9:21": (9, 21),
@@ -146,6 +171,8 @@ CROP_SCOPES = ["region", "canvas"]
 ANCHORS = ["center", "left", "right", "top", "bottom",
            "top-left", "top-right", "bottom-left", "bottom-right"]
 UPSCALE_MODES = ["disabled", "to_size", "scale_by", "fit_to_width", "fit_to_height", "megapixels"]
+FLIP_MODES = ["none", "horizontal", "vertical"]
+ROTATION_PRESETS = ["none", "90", "180", "270", "360"]
 
 HELP: Dict[str, Any] = {
     "crop": {
@@ -165,13 +192,45 @@ HELP: Dict[str, Any] = {
             {
                 "h": "Image source / Источник изображения",
                 "en": "The image input is optional. Priority: connected tensor > custom_path > "
-                      "image_name. Pick a file in image_name or drop it onto the node - no upstream "
-                      "Load Image is needed. custom_path takes an absolute path and wins over the "
-                      "combo. Editing the file itself also re-runs the node: its stamp is in the key.",
+                      "image_name. Use the upload row under image_name to take a file from disk, drop "
+                      "a file onto the node, or click the middle of the combo to open the thumbnail "
+                      "picker. Clicking the left or right edge of the combo steps through files. "
+                      "custom_path takes an absolute path and wins over the combo; its preview is "
+                      "prepared right away. Picking or uploading a file clears custom_path.",
                 "ru": "Вход image опционален. Приоритет: подключённый тензор > custom_path > "
-                      "image_name. Выберите файл в image_name или перетащите его на ноду — "
-                      "вышестоящий Load Image не нужен. custom_path принимает абсолютный путь и "
-                      "важнее комбо. Правка самого файла тоже пересчитывает ноду: его метка в ключе.",
+                      "image_name. Ряд загрузки под image_name берёт файл с диска, файл можно "
+                      "перетащить на ноду, а клик по середине комбо открывает окно эскизов. Клик по "
+                      "левому или правому краю комбо листает файлы. custom_path принимает абсолютный "
+                      "путь и важнее комбо; превью для него готовится сразу. Выбор или загрузка файла "
+                      "очищает custom_path.",
+            },
+            {
+                "h": "Upload and thumbnails / Загрузка и эскизы",
+                "en": "The upload row sends the file into the ComfyUI input folder and selects it "
+                      "immediately, so the preview and the next Queue use it. The picker lists input "
+                      "and output with subfolders and search: arrows move the cursor, Enter picks, "
+                      "Escape closes. A file chosen from output is copied into input first. "
+                      "Thumbnails are small cached WebP files in the temp folder.",
+                "ru": "Ряд загрузки отправляет файл в папку input ComfyUI и сразу выбирает его, "
+                      "поэтому превью и следующий Queue работают с ним. Окно эскизов показывает "
+                      "input и output с подпапками и поиском: стрелки двигают курсор, Enter выбирает, "
+                      "Escape закрывает. Файл из output сначала копируется в input. Эскизы — "
+                      "маленькие WebP с кэшем во временной папке.",
+            },
+            {
+                "h": "Rotate and flip / Поворот и отражение",
+                "en": "angle_degrees rotates counter-clockwise, rotation_preset overrides it with a "
+                      "quick 90 / 180 / 270 / 360. flip_mode mirrors horizontally or vertically. The "
+                      "order is rotate then flip, applied to the picture, the input mask and the "
+                      "context mask before any geometry, so the frame, the canvas and the stitcher "
+                      "all match. A brush mask is painted on the oriented preview and is not "
+                      "transformed again.",
+                "ru": "angle_degrees поворачивает против часовой стрелки, rotation_preset перебивает "
+                      "его быстрыми 90 / 180 / 270 / 360. flip_mode отражает по горизонтали или "
+                      "вертикали. Порядок: поворот, затем отражение; применяется к картинке, входной "
+                      "маске и context mask до всякой геометрии, поэтому рамка, холст и stitcher "
+                      "совпадают. Маска кисти рисуется на ориентированном превью и повторно не "
+                      "преобразуется.",
             },
             {
                 "h": "Canvas mode / Режим холста",
@@ -270,15 +329,14 @@ HELP: Dict[str, Any] = {
             {
                 "h": "Outputs / Выходы",
                 "en": "stitcher - data for the stitch node; cropped_image and cropped_mask always share "
-                      "one size; width and height - model resolution; original - the untouched source "
-                      "frames, handy for a compare node or for stitching without a second Load Image; "
-                      "crop_box - cut-out geometry in JSON; preview_image - the model input with the "
-                      "mask highlighted, a visual check; report - a text summary.",
+                      "one size; width and height - model resolution; original - the untouched oriented "
+                      "source frames; crop_box - cut-out geometry in JSON; preview_image - the model "
+                      "input with the mask highlighted, a visual check; report - a text summary.",
                 "ru": "stitcher — данные для склейки; cropped_image и cropped_mask всегда одного "
-                      "размера; width и height — разрешение для модели; original — исходные кадры без "
-                      "изменений, удобно подать в сравнение или в склейку без второго Load Image; "
-                      "crop_box — геометрия обрезки в JSON; preview_image — вход модели с подсвеченной "
-                      "маской для визуальной проверки; report — текстовая сводка.",
+                      "размера; width и height — разрешение для модели; original — ориентированные "
+                      "исходные кадры без прочих изменений; crop_box — геометрия обрезки в JSON; "
+                      "preview_image — вход модели с подсвеченной маской для визуальной проверки; "
+                      "report — текстовая сводка.",
             },
         ],
     },
@@ -300,11 +358,26 @@ HELP: Dict[str, Any] = {
             {
                 "h": "Image source / Источник изображения",
                 "en": "The image input is optional. Priority: connected tensor > custom_path > "
-                      "image_name. Pick a file in image_name or drop it onto the node - the node works "
-                      "standalone, without Load Image. custom_path takes an absolute path.",
+                      "image_name. The upload row under image_name takes a file from disk and selects "
+                      "it at once. Click the middle of the combo for the thumbnail picker, its edges "
+                      "to step through files, or drop a file onto the node. The node works standalone, "
+                      "without Load Image. Picking or uploading a file clears custom_path.",
                 "ru": "Вход image опционален. Приоритет: подключённый тензор > custom_path > "
-                      "image_name. Выберите файл в image_name или перетащите его на ноду — нода "
-                      "работает самостоятельно, без Load Image. custom_path принимает абсолютный путь.",
+                      "image_name. Ряд загрузки под image_name берёт файл с диска и сразу выбирает "
+                      "его. Нажмите середину комбо для окна эскизов, края — для листания файлов, "
+                      "либо перетащите файл на ноду. Нода работает самостоятельно, без Load Image. "
+                      "Выбор или загрузка файла очищает custom_path.",
+            },
+            {
+                "h": "Rotate and flip / Поворот и отражение",
+                "en": "angle_degrees rotates counter-clockwise, rotation_preset overrides it, flip_mode "
+                      "mirrors the picture. Rotate happens before flip and before the canvas is built, "
+                      "so the margins and the badges describe the oriented picture. The input mask "
+                      "follows the same transform; a brush mask is already painted on it.",
+                "ru": "angle_degrees поворачивает против часовой стрелки, rotation_preset перебивает "
+                      "его, flip_mode отражает картинку. Поворот идёт до отражения и до построения "
+                      "холста, поэтому поля и бейджи описывают ориентированную картинку. Входная маска "
+                      "идёт тем же преобразованием; маска кисти уже нарисована на ней.",
             },
             {
                 "h": "Two ways to size the canvas / Два способа задать размер холста",
@@ -403,18 +476,14 @@ HELP: Dict[str, Any] = {
                 "h": "Outputs / Выходы",
                 "en": "image and mask - canvas and mask of identical dimensions; stitcher - data for "
                       "AGSoft Inpaint Stitch; width and height - target model resolution; original - "
-                      "the unmodified source image, handy for a compare node or for stitching without a "
-                      "second Load Image; canvas_box - canvas coordinates and geometry in JSON; "
-                      "preview_image - model input with the mask highlighted in red, a visual check; "
-                      "report - a text summary of parameters. original and preview_image are optional: "
-                      "leave them unconnected if you do not need them.",
+                      "the oriented source image; canvas_box - canvas coordinates and geometry in "
+                      "JSON; preview_image - model input with the mask highlighted in red, a visual "
+                      "check; report - a text summary of parameters.",
                 "ru": "image и mask — холст и маска одинакового размера; stitcher — данные для склейки "
                       "в AGSoft Inpaint Stitch; width и height — итоговое разрешение для модели; "
-                      "original — исходное изображение без изменений, удобно подать в сравнение или в "
-                      "склейку без второго Load Image; canvas_box — координаты и геометрия холста в "
-                      "формате JSON; preview_image — превью для модели с наложенной красной маской для "
-                      "визуальной проверки; report — текстовая сводка параметров. Выходы original и "
-                      "preview_image подключать не обязательно.",
+                      "original — ориентированное исходное изображение; canvas_box — координаты и "
+                      "геометрия холста в формате JSON; preview_image — превью для модели с наложенной "
+                      "красной маской для визуальной проверки; report — текстовая сводка параметров.",
             },
         ],
     },
@@ -431,6 +500,15 @@ HELP: Dict[str, Any] = {
                       "области смешивания копируются из оригинала без прогона через VAE. Принимает "
                       "stitcher от Inpaint Crop и от Outpaint. Панель показывает «до / после» с "
                       "перетаскиваемым разделителем.",
+            },
+            {
+                "h": "Orientation / Ориентация",
+                "en": "The stitcher remembers the oriented source, so the result comes back in the "
+                      "same rotation and flip that the source node used. Nothing has to be rotated "
+                      "back by hand.",
+                "ru": "Stitcher помнит ориентированный исходник, поэтому результат возвращается в том "
+                      "же повороте и отражении, что задала исходная нода. Вручную ничего доворачивать "
+                      "не нужно.",
             },
             {
                 "h": "Output size / Размер выхода",
@@ -539,6 +617,8 @@ def _save_atomic(img: Image.Image, path: str, fmt: str, quality: int = 84) -> No
     try:
         if fmt == "JPEG":
             img.save(tmp, format=fmt, quality=quality)
+        elif fmt == "WEBP":
+            img.save(tmp, format=fmt, quality=quality, method=4)
         else:
             img.save(tmp, format=fmt)
         os.replace(tmp, path)
@@ -590,8 +670,9 @@ def _resize_maps(maps: torch.Tensor, width: int, height: int, soft: bool = False
     return y[:, 0].clamp(0.0, 1.0)
 
 
-def _norm_mask(mask: torch.Tensor, n: int, h: int, w: int) -> torch.Tensor:
-    """MASK -> [N,H,W] float32 0..1, geometry synced with NEAREST."""
+def _as_mask_batch(mask: torch.Tensor) -> torch.Tensor:
+    """Any MASK -> [N,H,W] float32 0..1, before orientation.
+    Любая MASK -> [N,H,W] float32 0..1, до ориентации."""
     m = mask.detach().to("cpu")
     if m.dtype != torch.float32:
         m = m.float()
@@ -607,7 +688,12 @@ def _norm_mask(mask: torch.Tensor, n: int, h: int, w: int) -> torch.Tensor:
                             f"Ожидалась MASK 2D/3D/4D, получена {m.dim()}D."))
     if float(m.max()) > 1.5:
         m = m / 255.0
-    m = m.clamp(0.0, 1.0)
+    return m.clamp(0.0, 1.0).contiguous()
+
+
+def _norm_mask(mask: torch.Tensor, n: int, h: int, w: int) -> torch.Tensor:
+    """MASK -> [N,H,W] float32 0..1, geometry synced with NEAREST."""
+    m = _as_mask_batch(mask)
     if m.shape[0] == 1 and n > 1:
         m = m.expand(n, -1, -1)
     elif m.shape[0] != n:
@@ -615,6 +701,101 @@ def _norm_mask(mask: torch.Tensor, n: int, h: int, w: int) -> torch.Tensor:
     if m.shape[1] != h or m.shape[2] != w:
         m = _resize_maps(m, w, h)
     return m.contiguous()
+
+
+def _pil_from_tensor(frame: torch.Tensor) -> Image.Image:
+    """[H,W,C] / [H,W] float32 0..1 -> PIL. / Тензор кадра -> PIL."""
+    arr = (frame.clamp(0.0, 1.0).numpy() * 255.0).round().astype(np.uint8)
+    if arr.ndim == 2:
+        return Image.fromarray(arr, "L")
+    if arr.shape[-1] == 1:
+        return Image.fromarray(arr[..., 0], "L")
+    if arr.shape[-1] == 4:
+        return Image.fromarray(arr, "RGBA")
+    return Image.fromarray(arr[..., :3], "RGB")
+
+
+def _tensor_from_pil(img: Image.Image) -> torch.Tensor:
+    """PIL -> [H,W,C] float32 0..1. / PIL -> тензор кадра."""
+    arr = np.asarray(img, dtype=np.float32) / 255.0
+    if arr.ndim == 2:
+        arr = arr[..., None]
+    return torch.from_numpy(arr.copy())
+
+
+def _premultiply(frame: torch.Tensor) -> torch.Tensor:
+    """RGB *= A so a resampled edge gets no halo. / RGB *= A против ореолов."""
+    a = frame[..., 3:4]
+    return torch.cat([frame[..., :3] * a, a], dim=-1)
+
+
+def _unpremultiply(frame: torch.Tensor) -> torch.Tensor:
+    """RGB /= A with a guard for A = 0. / RGB /= A с защитой при A = 0."""
+    a = frame[..., 3:4]
+    safe = a.clamp_min(1e-5)
+    rgb = torch.where(a > 1e-5, frame[..., :3] / safe, torch.zeros_like(frame[..., :3]))
+    return torch.cat([rgb, a], dim=-1)
+
+
+def _resolve_angle(angle_degrees: int, rotation_preset: str) -> int:
+    """A quick preset overrides the numeric angle. / Пресет перебивает числовой угол."""
+    preset = str(rotation_preset or "none")
+    if preset != "none":
+        try:
+            return int(preset)
+        except ValueError:
+            return 0
+    try:
+        return int(angle_degrees)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _rotate_frames(frames: torch.Tensor, angle: int, mask: bool = False) -> torch.Tensor:
+    """Counter-clockwise rotation; right angles stay lossless.
+    Поворот против часовой; прямые углы без потерь."""
+    a = int(angle) % 360
+    if a == 0:
+        return frames
+    if a in (90, 180, 270):
+        k = {90: 1, 180: 2, 270: 3}[a]
+        return torch.rot90(frames, k, dims=(1, 2)).contiguous()
+    out = []
+    for i in range(frames.shape[0]):
+        frame = frames[i]
+        rgba = (not mask) and frame.ndim == 3 and int(frame.shape[-1]) == 4
+        work = _premultiply(frame) if rgba else frame
+        pil = _pil_from_tensor(work)
+        if mask:
+            fill: Any = 0
+        elif pil.mode == "RGBA":
+            fill = (0, 0, 0, 0)
+        else:
+            fill = (0, 0, 0)
+        pil = pil.rotate(a, resample=Image.NEAREST if mask else Image.BICUBIC,
+                         expand=True, fillcolor=fill)
+        new = _tensor_from_pil(pil)
+        if rgba:
+            new = _unpremultiply(new)
+        if mask and new.ndim == 3:
+            new = new[..., 0]
+        out.append(new.clamp(0.0, 1.0))
+    return torch.stack(out, dim=0).contiguous()
+
+
+def _flip_frames(frames: torch.Tensor, mode: str) -> torch.Tensor:
+    """Mirror on the picture plane. / Отражение в плоскости кадра."""
+    if mode == "horizontal":
+        return torch.flip(frames, dims=(2,)).contiguous()
+    if mode == "vertical":
+        return torch.flip(frames, dims=(1,)).contiguous()
+    return frames
+
+
+def _orient(frames: torch.Tensor, angle: int, flip: str, mask: bool = False) -> torch.Tensor:
+    """Rotate then flip, once, before any geometry.
+    Поворот, затем отражение — один раз, до геометрии."""
+    return _flip_frames(_rotate_frames(frames, angle, mask), flip)
 
 
 def _pil_resize(tensor: torch.Tensor, width: int, height: int) -> torch.Tensor:
@@ -1180,7 +1361,69 @@ def _fast_sig(tensor: torch.Tensor) -> str:
     return digest.hexdigest()
 
 
-_INPUT_LIST_TTL = 5.0
+def _safe_name(name: str) -> str:
+    """File name only; + = # @ stay as they are or the file is not found.
+    Только имя файла; + = # @ остаются как есть, иначе файл не находится."""
+    base = os.path.basename(str(name).replace("\\", "/"))
+    cleaned = "".join(ch for ch in base if ch.isprintable()).strip()
+    return cleaned or "image.png"
+
+
+def _root_for_type(kind: str) -> str:
+    """ComfyUI root folder by type. / Корневая папка ComfyUI по типу."""
+    if kind == "output":
+        return os.path.realpath(folder_paths.get_output_directory())
+    if kind == "temp":
+        return os.path.realpath(folder_paths.get_temp_directory())
+    return os.path.realpath(folder_paths.get_input_directory())
+
+
+def _within(path: str, root: str) -> bool:
+    """Containment check. / Проверка вхождения пути в корень."""
+    try:
+        return os.path.commonpath([path, root]) == root
+    except ValueError:
+        return False
+
+
+def _media_path(filename: str, subfolder: str, kind: str) -> Optional[str]:
+    """Safe path inside input/output/temp. / Безопасный путь внутри корня."""
+    root = _root_for_type(kind)
+    safe = _safe_name(filename)
+    sub = str(subfolder or "").replace("\\", "/").strip("/")
+    parts = [part for part in sub.split("/") if part not in ("", ".", "..")]
+    path = os.path.realpath(os.path.join(root, *parts, safe))
+    if not _within(path, root) or not os.path.isfile(path):
+        return None
+    return path
+
+
+def _probe_image(path: str) -> Tuple[str, int, int]:
+    """Real PIL format suffix + size. / Реальное расширение формата PIL + размер."""
+    fallback = os.path.splitext(path)[1].lower() or ".png"
+    try:
+        with Image.open(path) as im:
+            fmt = (im.format or "").lower()
+            width, height = im.size
+        return PIL_EXT_MAP.get(fmt, fallback), int(width), int(height)
+    except Exception as exc:
+        logger.debug("[AGSoft Inpaint] probe failed for %s: %s", path, exc)
+        return fallback, 0, 0
+
+
+def _cleanup_copies(folder: str, prefix: str, keep: str) -> None:
+    """Remove stale preview copies of the same source. / Удаляет устаревшие копии."""
+    try:
+        for name in os.listdir(folder):
+            if name.startswith(prefix) and name != keep:
+                try:
+                    os.remove(os.path.join(folder, name))
+                except OSError as exc:
+                    logger.debug("[AGSoft Inpaint] copy cleanup skipped %s: %s", name, exc)
+    except OSError as exc:
+        logger.debug("[AGSoft Inpaint] copy cleanup listing failed: %s", exc)
+
+
 _input_list_cache: Dict[str, Any] = {"at": 0.0, "files": []}
 
 
@@ -1188,12 +1431,13 @@ def _input_images() -> List[str]:
     """Image names from input, briefly cached: INPUT_TYPES runs on every UI render.
     Имена картинок из input с коротким кэшем: INPUT_TYPES зовётся на каждый рендер."""
     now = time.time()
-    if now - float(_input_list_cache["at"]) < _INPUT_LIST_TTL:
+    if now - float(_input_list_cache["at"]) < INPUT_LIST_TTL:
         return list(_input_list_cache["files"])
     names: List[str] = []
     try:
         folder = folder_paths.get_input_directory()
-        names = [n for n in os.listdir(folder) if os.path.isfile(os.path.join(folder, n))]
+        names = [n for n in os.listdir(folder)
+                 if os.path.isfile(os.path.join(folder, n)) and not n.startswith(PREVIEW_PREFIX)]
         names = sorted(folder_paths.filter_files_content_types(names, ["image"]))
     except Exception as exc:
         logger.debug("[AGSoft Inpaint] input listing skipped: %s", exc)
@@ -1245,11 +1489,232 @@ def _resolve_image(image: Optional[torch.Tensor], custom_path: str, image_name: 
     path = _source_path(custom_path, image_name)
     if not path or not os.path.isfile(path):
         raise ValueError(_T(
-            "No image: connect the image input, drop a file onto the node, "
+            "No image: connect the image input, use the upload row, drop a file onto the node, "
             "pick image_name or set custom_path.",
-            "Нет изображения: подключите вход image, перетащите файл на ноду, "
-            "выберите image_name или задайте custom_path."))
+            "Нет изображения: подключите вход image, воспользуйтесь рядом загрузки, "
+            "перетащите файл на ноду, выберите image_name или задайте custom_path."))
     return _norm_image(_load_image_file(path))
+
+
+def _ensure_preview_sync(custom_path: str) -> Optional[Dict[str, Any]]:
+    """Make an external file viewable through input. / Делает внешний файл видимым."""
+    path = os.path.realpath(str(custom_path or ""))
+    if not path or not os.path.isfile(path):
+        return None
+    try:
+        with Image.open(path) as im:
+            im.verify()
+    except Exception as exc:
+        logger.debug("[AGSoft Inpaint] not an image: %s (%s)", path, exc)
+        return None
+    ext, width, height = _probe_image(path)
+    input_dir = os.path.realpath(folder_paths.get_input_directory())
+    try:
+        os.makedirs(input_dir, exist_ok=True)
+    except OSError as exc:
+        logger.warning("[AGSoft Inpaint] input dir failed: %s", exc)
+        return None
+    base = os.path.basename(path)
+    if os.path.dirname(path) == input_dir and not base.startswith(PREVIEW_PREFIX):
+        return {"image": base, "width": width, "height": height}
+    try:
+        info = os.stat(path)
+    except OSError as exc:
+        logger.debug("[AGSoft Inpaint] preview stat failed: %s", exc)
+        return None
+    tag = hashlib.sha256(path.encode("utf-8", "ignore")).hexdigest()[:16]
+    name = f"{PREVIEW_PREFIX}{tag}_{int(info.st_mtime)}_{info.st_size}{ext}"
+    dst = os.path.join(input_dir, name)
+    if not os.path.exists(dst):
+        tmp = dst + ".tmp"
+        try:
+            shutil.copy2(path, tmp)
+            os.replace(tmp, dst)
+        except OSError as exc:
+            logger.warning("[AGSoft Inpaint] preview copy failed: %s", exc)
+            if os.path.exists(tmp):
+                try:
+                    os.remove(tmp)
+                except OSError as cleanup:
+                    logger.debug("[AGSoft Inpaint] tmp cleanup: %s", cleanup)
+            return None
+    _cleanup_copies(input_dir, f"{PREVIEW_PREFIX}{tag}_", name)
+    return {"image": name, "width": width, "height": height}
+
+
+def _import_sync(filename: str, subfolder: str, kind: str) -> Optional[Dict[str, Any]]:
+    """Copy a picture from input/output/temp into the input root.
+    Копирует картинку из input/output/temp в корень input."""
+    src = _media_path(filename, subfolder, kind)
+    if src is None:
+        return None
+    try:
+        with Image.open(src) as im:
+            im.verify()
+    except Exception as exc:
+        logger.debug("[AGSoft Inpaint] import rejected %s: %s", src, exc)
+        return None
+    ext, width, height = _probe_image(src)
+    input_dir = os.path.realpath(folder_paths.get_input_directory())
+    try:
+        os.makedirs(input_dir, exist_ok=True)
+    except OSError as exc:
+        logger.warning("[AGSoft Inpaint] input dir failed: %s", exc)
+        return None
+    if os.path.dirname(src) == input_dir:
+        return {"image": os.path.basename(src), "width": width, "height": height}
+    try:
+        info = os.stat(src)
+    except OSError as exc:
+        logger.debug("[AGSoft Inpaint] import stat failed: %s", exc)
+        return None
+    stem, suffix = os.path.splitext(_safe_name(filename))
+    tag = hashlib.sha256(f"{src}|{int(info.st_mtime)}|{info.st_size}".encode("utf-8", "ignore"))
+    name = f"{stem}_{tag.hexdigest()[:8]}{suffix or ext}"
+    dst = os.path.join(input_dir, name)
+    if not os.path.exists(dst):
+        tmp = dst + ".tmp"
+        try:
+            shutil.copy2(src, tmp)
+            os.replace(tmp, dst)
+        except OSError as exc:
+            logger.warning("[AGSoft Inpaint] import copy failed: %s", exc)
+            if os.path.exists(tmp):
+                try:
+                    os.remove(tmp)
+                except OSError as cleanup:
+                    logger.debug("[AGSoft Inpaint] tmp cleanup: %s", cleanup)
+            return None
+    _input_list_cache["at"] = 0.0
+    return {"image": name, "width": width, "height": height}
+
+
+def _thumbs_scan(kind: str) -> Dict[str, Any]:
+    """Folder images with subfolders for the picker, newest first.
+    Картинки папки с подпапками для окна эскизов, свежие сверху."""
+    files: List[Dict[str, Any]] = []
+    folders: List[str] = []
+    root = _root_for_type(kind)
+    if not os.path.isdir(root):
+        return {"files": files, "folders": folders}
+    base_depth = root.rstrip(os.sep).count(os.sep)
+    # Output folders are often date-named: a reverse walk keeps the newest files
+    # in the list even when the scan limit is reached.
+    # Папки output часто названы по дате: обратный обход оставляет свежие файлы
+    # в списке даже при достижении лимита сканирования.
+    reverse = kind == "output"
+    try:
+        for current, dirs, names in os.walk(root):
+            dirs.sort(reverse=reverse)
+            depth = current.rstrip(os.sep).count(os.sep) - base_depth
+            if depth >= THUMBS_DEPTH:
+                dirs[:] = []
+            rel = os.path.relpath(current, root)
+            sub = "" if rel == "." else rel.replace("\\", "/")
+            if sub:
+                folders.append(sub)
+            for name in names:
+                if kind == "input" and name.startswith(PREVIEW_PREFIX):
+                    continue
+                if os.path.splitext(name)[1].lower() not in IMAGE_EXTS:
+                    continue
+                full = os.path.join(current, name)
+                try:
+                    info = os.stat(full)
+                except OSError as exc:
+                    logger.debug("[AGSoft Inpaint] thumb stat %s: %s", name, exc)
+                    continue
+                files.append({
+                    "name": name,
+                    "subfolder": sub,
+                    "mtime": int(info.st_mtime),
+                    "size": int(info.st_size),
+                })
+                if len(files) >= THUMBS_SCAN_LIMIT:
+                    break
+            if len(files) >= THUMBS_SCAN_LIMIT:
+                break
+    except OSError as exc:
+        logger.warning("[AGSoft Inpaint] thumbnail scan failed: %s", exc)
+    files.sort(key=lambda item: item["mtime"], reverse=True)
+    folders.sort()
+    return {"files": files[:THUMBS_LIMIT], "folders": folders}
+
+
+_THUMBS_CACHE: Dict[str, Dict[str, Any]] = {
+    "input": {"at": 0.0, "data": None},
+    "output": {"at": 0.0, "data": None},
+}
+_THUMB_CLEAN_AT = 0.0
+
+
+def _thumbs_cached(kind: str, force: bool) -> Dict[str, Any]:
+    """Listing with a short TTL. / Список с коротким TTL."""
+    bucket = _THUMBS_CACHE["output"] if kind == "output" else _THUMBS_CACHE["input"]
+    now = time.time()
+    cached = bucket["data"]
+    if not force and cached is not None and now - float(bucket["at"]) < THUMBS_TTL:
+        return cached
+    data = _thumbs_scan(kind)
+    bucket["data"] = data
+    bucket["at"] = now
+    return data
+
+
+def _cleanup_thumbs(folder: str) -> None:
+    """Occasional cleanup of old thumbnails. / Редкая уборка старых эскизов."""
+    global _THUMB_CLEAN_AT
+    now = time.time()
+    if now - _THUMB_CLEAN_AT < THUMB_CLEAN_EVERY:
+        return
+    _THUMB_CLEAN_AT = now
+    try:
+        for name in os.listdir(folder):
+            path = os.path.join(folder, name)
+            try:
+                if now - os.path.getmtime(path) > THUMB_TTL:
+                    os.remove(path)
+            except OSError as exc:
+                logger.debug("[AGSoft Inpaint] thumb cleanup %s: %s", name, exc)
+    except OSError as exc:
+        logger.debug("[AGSoft Inpaint] thumb cleanup failed: %s", exc)
+
+
+def _thumb_sync(filename: str, subfolder: str, size: int, kind: str) -> Optional[str]:
+    """Small cached WebP thumbnail in temp. / Уменьшенный WebP-эскиз с кэшем в temp."""
+    src = _media_path(filename, subfolder, kind)
+    if src is None:
+        return None
+    try:
+        info = os.stat(src)
+    except OSError as exc:
+        logger.debug("[AGSoft Inpaint] thumb stat failed: %s", exc)
+        return None
+    cache_dir = os.path.join(os.path.realpath(folder_paths.get_temp_directory()), THUMB_DIR)
+    try:
+        os.makedirs(cache_dir, exist_ok=True)
+    except OSError as exc:
+        logger.warning("[AGSoft Inpaint] thumb dir failed: %s", exc)
+        return None
+    key_src = f"{src}|{int(info.st_mtime)}|{info.st_size}|{size}"
+    key = hashlib.sha256(key_src.encode("utf-8", "ignore")).hexdigest()[:24]
+    dst = os.path.join(cache_dir, f"{key}.webp")
+    if not os.path.exists(dst):
+        try:
+            with Image.open(src) as source:
+                # Fast JPEG decode at a reduced scale.
+                # Быстрое декодирование JPEG в уменьшенном масштабе.
+                source.draft("RGB", (size * 2, size * 2))
+                frame = ImageOps.exif_transpose(source)
+                frame.thumbnail((size, size), Image.LANCZOS, reducing_gap=2.0)
+                if frame.mode not in ("RGB", "RGBA"):
+                    frame = frame.convert("RGBA" if "A" in frame.getbands() else "RGB")
+                _save_atomic(frame, dst, "WEBP", quality=82)
+        except Exception as exc:
+            logger.warning("[AGSoft Inpaint] thumbnail failed for %s: %s", src, exc)
+            return None
+    _cleanup_thumbs(cache_dir)
+    return dst
 
 
 _STATE: Dict[str, Dict[str, Any]] = {}
@@ -1274,16 +1739,18 @@ def _notify(uid: str, event: str) -> None:
         logger.debug("[AGSoft Inpaint] notify %s failed: %s", event, exc)
 
 
-def _paint_source(uid: str, mask: Optional[torch.Tensor], n: int, ih: int, iw: int
-                  ) -> Tuple[torch.Tensor, str]:
-    """Painted strokes win over the socket until they are cleared."""
+def _paint_source(uid: str, mask: Optional[torch.Tensor], n: int, ih: int, iw: int,
+                  angle: int = 0, flip: str = "none") -> Tuple[torch.Tensor, str]:
+    """Painted strokes win; they already live in the oriented space.
+    Штрихи важнее; они уже в ориентированном пространстве."""
     painted = _PAINT.get(uid) if uid else None
     if painted is not None:
         m = _resize_maps(painted[None], iw, ih)
         if float(m.max()) > 0.0:
             return m.expand(n, -1, -1).contiguous(), "painted"
     if mask is not None:
-        return _norm_mask(mask, n, ih, iw), "input"
+        m = _orient(_as_mask_batch(mask), angle, flip, mask=True)
+        return _norm_mask(m, n, ih, iw), "input"
     return torch.zeros((n, ih, iw), dtype=torch.float32), "none"
 
 
@@ -1319,7 +1786,8 @@ def _write_crop_preview(uid: str, frame: torch.Tensor, mask: torch.Tensor) -> Tu
 
 
 def _publish_state(uid: str, kind: str, img: torch.Tensor, paint: torch.Tensor,
-                   mask_src: str, plan: Optional[Dict[str, Any]] = None) -> None:
+                   mask_src: str, plan: Optional[Dict[str, Any]] = None,
+                   source: str = "") -> None:
     """Write the panel preview and its state in one place for all nodes."""
     if not uid:
         return
@@ -1332,7 +1800,7 @@ def _publish_state(uid: str, kind: str, img: torch.Tensor, paint: torch.Tensor,
             "kind": kind, "waiting": False, "token": token, "w": iw, "h": ih,
             "pw": pw, "ph": ph, "box": list(mbox) if mbox else None,
             "mask_src": mask_src, "painted": uid in _PAINT,
-            "paint_sig": _PAINT_SIG.get(uid, ""),
+            "paint_sig": _PAINT_SIG.get(uid, ""), "source": source,
             "image": f"/agsoft/inpaint/file?node_id={uid}&kind=frame&token={token}",
             "mask": f"/agsoft/inpaint/file?node_id={uid}&kind=mask&token={token}",
             "stamp": int(time.time() * 1000),
@@ -1427,11 +1895,7 @@ if _server is not None and web is not None and not hasattr(_server, "_agsoft_inp
                 return web.json_response({"error": "unknown source"}, status=404)
             base = os.path.realpath(_run_dir("n" + uid))
             real = os.path.realpath(os.path.join(base, names[kind]))
-            try:
-                inside = os.path.commonpath([real, base]) == base
-            except ValueError:
-                inside = False
-            if not inside or not os.path.isfile(real):
+            if not _within(real, base) or not os.path.isfile(real):
                 return web.json_response({"error": "no file"}, status=404)
             size = os.path.getsize(real)
             ctype = "image/jpeg" if kind in ("before", "after") else "image/png"
@@ -1450,6 +1914,68 @@ if _server is not None and web is not None and not hasattr(_server, "_agsoft_inp
             except (ConnectionResetError, BrokenPipeError, asyncio.CancelledError, OSError) as exc:
                 logger.debug("[AGSoft Inpaint] client dropped preview: %s", exc)
             return resp
+
+        @_server.routes.get("/agsoft/inpaint/thumbs")
+        async def agsoft_inpaint_thumbs(request: web.Request) -> web.Response:
+            force = str(request.query.get("force", "")) == "1"
+            kind = str(request.query.get("type", "input")).strip().lower()
+            data = await asyncio.to_thread(_thumbs_cached, kind, force)
+            return web.json_response(data, headers={"Cache-Control": "no-store"})
+
+        @_server.routes.get("/agsoft/inpaint/thumb")
+        async def agsoft_inpaint_thumb(request: web.Request) -> web.Response:
+            filename = str(request.query.get("filename", ""))
+            subfolder = str(request.query.get("subfolder", ""))
+            kind = str(request.query.get("type", "input")).strip().lower()
+            try:
+                wanted = int(request.query.get("size", "256"))
+            except ValueError:
+                wanted = 256
+            size = min(THUMB_SIZES, key=lambda item: abs(item - wanted))
+            path = await asyncio.to_thread(_thumb_sync, filename, subfolder, size, kind)
+            if not path:
+                return web.Response(status=404)
+            try:
+                payload = await asyncio.to_thread(_read_chunk, path, 0, os.path.getsize(path))
+            except OSError as exc:
+                logger.warning("[AGSoft Inpaint] thumb read failed: %s", exc)
+                return web.Response(status=500)
+            return web.Response(body=payload, content_type="image/webp",
+                                headers={"Cache-Control": "public, max-age=86400"})
+
+        @_server.routes.post("/agsoft/inpaint/import")
+        async def agsoft_inpaint_import(request: web.Request) -> web.Response:
+            if str(request.remote) not in LOOPBACK:
+                return web.json_response({"error": "loopback only"}, status=403)
+            try:
+                data = await request.json()
+            except Exception:
+                data = {}
+            filename = str(data.get("filename", "")).strip()
+            if not filename:
+                return web.json_response({"error": "empty filename"}, status=400)
+            info = await asyncio.to_thread(
+                _import_sync, filename,
+                str(data.get("subfolder", "")), str(data.get("type", "input")))
+            if not info:
+                return web.json_response({"error": "not an image or not found"}, status=400)
+            return web.json_response(info)
+
+        @_server.routes.post("/agsoft/inpaint/ensure_preview")
+        async def agsoft_inpaint_ensure_preview(request: web.Request) -> web.Response:
+            if str(request.remote) not in LOOPBACK:
+                return web.json_response({"error": "loopback only"}, status=403)
+            try:
+                data = await request.json()
+            except Exception:
+                data = {}
+            path = str(data.get("custom_path", "")).strip()
+            if not path:
+                return web.json_response({"error": "empty path"}, status=400)
+            info = await asyncio.to_thread(_ensure_preview_sync, path)
+            if not info:
+                return web.json_response({"error": "not an image or not found"}, status=400)
+            return web.json_response(info)
 
         @_server.routes.post("/agsoft/inpaint/paint")
         async def agsoft_inpaint_paint(request: web.Request) -> web.Response:
@@ -1505,17 +2031,58 @@ if _server is not None and web is not None and not hasattr(_server, "_agsoft_inp
         logger.error("[AGSoft Inpaint] route registration failed: %s", exc)
 
 
+def _orientation_inputs() -> Dict[str, Any]:
+    """Shared rotate/flip widgets. / Общие виджеты поворота и отражения."""
+    return {
+        "flip_mode": (FLIP_MODES, {"default": "none", "tooltip": _T(
+            "Mirror AFTER rotation and BEFORE the geometry: none / horizontal / vertical. "
+            "The mask follows the picture.",
+            "Отражение ПОСЛЕ поворота и ДО геометрии: none / horizontal / vertical. "
+            "Маска следует за картинкой.")}),
+        "angle_degrees": ("INT", {"default": 0, "min": -360, "max": 360, "step": 1, "tooltip": _T(
+            "Rotation counter-clockwise, applied before the crop or the canvas. Right angles "
+            "are lossless, other angles resample and expand the frame.",
+            "Поворот против часовой стрелки, до обрезки или холста. Прямые углы без потерь, "
+            "остальные ресемплируют и расширяют кадр.")}),
+        "rotation_preset": (ROTATION_PRESETS, {"default": "none", "tooltip": _T(
+            "Quick angle; overrides angle_degrees.",
+            "Быстрый угол; переопределяет angle_degrees.")}),
+    }
+
+
+def _source_inputs() -> Dict[str, Any]:
+    """Shared file-source widgets, with the native upload row on the combo.
+    Общие виджеты файлового источника, с нативным рядом загрузки у комбо."""
+    return {
+        "image_name": ([""] + _input_images(), {
+            "default": "", "image_upload": True, "tooltip": _T(
+                "Picture from the input folder. The row below uploads a file from disk and "
+                "selects it at once. Click the middle of the combo for the thumbnail picker, "
+                "the edges to step through files, or drop a file onto the node.",
+                "Картинка из папки input. Ряд ниже загружает файл с диска и сразу выбирает его. "
+                "Клик по центру комбо открывает окно эскизов, по краям листает файлы; "
+                "можно перетащить файл на ноду.")}),
+        "custom_path": ("STRING", {"default": "", "tooltip": _T(
+            "Absolute path to a picture; wins over image_name. The preview is prepared "
+            "right after the path is entered. Picking or uploading a file clears this field.",
+            "Абсолютный путь к картинке; важнее image_name. Превью готовится сразу "
+            "после ввода пути. Выбор или загрузка файла очищает это поле.")}),
+    }
+
+
 class AGSoft_Inpaint_Crop:
     """Cut-out and canvas preparation. / Подготовка обрезки и холста."""
 
     DESCRIPTION = (
-        "Cuts out the area around a mask or a frame, lets you paint the mask in the node, and in "
-        "canvas scope the on-canvas frame is dragged on the multiple_of grid. The image input is "
-        "optional: image_name or custom_path feeds the node directly. "
+        "Cuts out the area around a mask or a frame, lets you paint the mask in the node, rotates "
+        "and flips the source before the geometry, and in canvas scope the on-canvas frame is "
+        "dragged on the multiple_of grid. The image input is optional: the upload row, image_name, "
+        "the thumbnail picker or custom_path feeds the node directly. "
         "Press ? (top right) for the full guide.\n---\n"
-        "Вырезает область по маске или рамке, маску можно рисовать прямо в ноде; в режиме canvas "
-        "рамка холста перетаскивается мышью по сетке multiple_of. Вход image опционален: "
-        "image_name или custom_path кормит ноду напрямую. "
+        "Вырезает область по маске или рамке, маску можно рисовать прямо в ноде, источник "
+        "поворачивается и отражается до геометрии; в режиме canvas рамка холста перетаскивается "
+        "мышью по сетке multiple_of. Вход image опционален: ряд загрузки, image_name, окно эскизов "
+        "или custom_path кормит ноду напрямую. "
         "Нажмите ? (справа сверху) — подробное руководство."
     )
     CATEGORY = "AGSoft/Inpainting"
@@ -1530,8 +2097,8 @@ class AGSoft_Inpaint_Crop:
         _T("Mask, always the size of cropped_image.", "Маска, всегда размера cropped_image."),
         _T("Model width.", "Ширина для модели."),
         _T("Model height.", "Высота для модели."),
-        _T("Untouched source frames: feed a compare node or the stitch without a second Load Image.",
-           "Исходные кадры без изменений: можно подать в сравнение или в склейку без второго Load Image."),
+        _T("Oriented source frames, untouched otherwise.",
+           "Ориентированные исходные кадры, без прочих изменений."),
         _T("Cut-out geometry in JSON.", "Геометрия обрезки в JSON."),
         _T("Model input with the mask highlighted in red - a visual check, optional.",
            "Вход модели с красной подсветкой маски — визуальная проверка, подключать не обязательно."),
@@ -1540,126 +2107,124 @@ class AGSoft_Inpaint_Crop:
 
     @classmethod
     def INPUT_TYPES(cls) -> Dict[str, Any]:
-        return {
-            "required": {
-                "region_mode": (REGION_MODES, {"default": "mask", "tooltip": _T(
-                    "mask: the mask defines the repaint area and the cut-out. frame: the drawn frame "
-                    "is the cut-out window, a mask (if any) limits painting inside it.",
-                    "mask: маска задаёт область перерисовки и кадр обрезки. frame: рамка служит окном "
-                    "обрезки, маска (если есть) ограничивает перерисовку внутри неё.")}),
-                "crop_scope": (CROP_SCOPES, {"default": "region", "tooltip": _T(
-                    "region: the box comes from the mask or frame plus padding. canvas: the whole "
-                    "expanded canvas, and its frame is draggable on the preview.",
-                    "region: кадр строится от маски или рамки с отступом. canvas: весь расширенный "
-                    "холст, его рамка перетаскивается на превью.")}),
-                "crop_coords": ("STRING", {"default": "[]", "tooltip": _T(
-                    "Filled by the node frame automatically. Do not edit.",
-                    "Заполняется рамкой ноды автоматически. Не редактировать.")}),
-                "padding": ("INT", {"default": 32, "min": 0, "max": 1024, "step": 1, "tooltip": _T(
-                    "Extra pixels around the area (ignored in canvas scope).",
-                    "Дополнительные пиксели вокруг области (в режиме canvas не используется).")}),
-                "feathering": ("INT", {"default": 16, "min": 0, "max": 256, "step": 1, "tooltip": _T(
-                    "Seam width used later by Stitch, not the model mask.",
-                    "Ширина стыка для Inpaint Stitch, а не маска для модели.")}),
-                "multiple_of": (MULTIPLES, {"default": "8", "tooltip": _T(
-                    "Shared grid 1..256: parameter arrows step by it and the frame handles snap to it.",
-                    "Единая сетка 1..256: стрелки параметров шагают по ней, ручки рамки привязаны к ней.")}),
-                "force_square": ("BOOLEAN", {"default": False, "tooltip": _T(
-                    "Square cut-out and model input (ignored in canvas scope).",
-                    "Квадратный кадр и вход модели (в режиме canvas не используется).")}),
-                "outpaint": ("BOOLEAN", {"default": False, "tooltip": _T(
-                    "Enable canvas expansion and the draggable canvas frame.",
-                    "Включить расширение холста и перетаскиваемую рамку холста.")}),
-                "extend_left": ("INT", {"default": 0, "min": 0, "max": MAX_MARGIN, "step": 1,
-                                        "tooltip": _T(
-                    "Left margin, rounded to multiple_of; dragging the frame writes it live.",
-                    "Левое поле, округляется по multiple_of; перетаскивание рамки меняет его сразу.")}),
-                "extend_right": ("INT", {"default": 0, "min": 0, "max": MAX_MARGIN, "step": 1,
+        required: Dict[str, Any] = {
+            "region_mode": (REGION_MODES, {"default": "mask", "tooltip": _T(
+                "mask: the mask defines the repaint area and the cut-out. frame: the drawn frame "
+                "is the cut-out window, a mask (if any) limits painting inside it.",
+                "mask: маска задаёт область перерисовки и кадр обрезки. frame: рамка служит окном "
+                "обрезки, маска (если есть) ограничивает перерисовку внутри неё.")}),
+            "crop_scope": (CROP_SCOPES, {"default": "region", "tooltip": _T(
+                "region: the box comes from the mask or frame plus padding. canvas: the whole "
+                "expanded canvas, and its frame is draggable on the preview.",
+                "region: кадр строится от маски или рамки с отступом. canvas: весь расширенный "
+                "холст, его рамка перетаскивается на превью.")}),
+            "crop_coords": ("STRING", {"default": "[]", "tooltip": _T(
+                "Filled by the node frame automatically. Do not edit.",
+                "Заполняется рамкой ноды автоматически. Не редактировать.")}),
+            "padding": ("INT", {"default": 32, "min": 0, "max": 1024, "step": 1, "tooltip": _T(
+                "Extra pixels around the area (ignored in canvas scope).",
+                "Дополнительные пиксели вокруг области (в режиме canvas не используется).")}),
+            "feathering": ("INT", {"default": 16, "min": 0, "max": 256, "step": 1, "tooltip": _T(
+                "Seam width used later by Stitch, not the model mask.",
+                "Ширина стыка для Inpaint Stitch, а не маска для модели.")}),
+            "multiple_of": (MULTIPLES, {"default": "8", "tooltip": _T(
+                "Shared grid 1..256: parameter arrows step by it and the frame handles snap to it.",
+                "Единая сетка 1..256: стрелки параметров шагают по ней, ручки рамки привязаны к ней.")}),
+            "force_square": ("BOOLEAN", {"default": False, "tooltip": _T(
+                "Square cut-out and model input (ignored in canvas scope).",
+                "Квадратный кадр и вход модели (в режиме canvas не используется).")}),
+            "outpaint": ("BOOLEAN", {"default": False, "tooltip": _T(
+                "Enable canvas expansion and the draggable canvas frame.",
+                "Включить расширение холста и перетаскиваемую рамку холста.")}),
+            "extend_left": ("INT", {"default": 0, "min": 0, "max": MAX_MARGIN, "step": 1,
+                                    "tooltip": _T(
+                "Left margin, rounded to multiple_of; dragging the frame writes it live.",
+                "Левое поле, округляется по multiple_of; перетаскивание рамки меняет его сразу.")}),
+            "extend_right": ("INT", {"default": 0, "min": 0, "max": MAX_MARGIN, "step": 1,
+                                     "tooltip": _T(
+                "Right margin, rounded to multiple_of; dragging the frame writes it live.",
+                "Правое поле, округляется по multiple_of; перетаскивание рамки меняет его сразу.")}),
+            "extend_top": ("INT", {"default": 0, "min": 0, "max": MAX_MARGIN, "step": 1,
+                                   "tooltip": _T(
+                "Top margin, rounded to multiple_of; dragging the frame writes it live.",
+                "Верхнее поле, округляется по multiple_of; перетаскивание рамки меняет его сразу.")}),
+            "extend_bottom": ("INT", {"default": 0, "min": 0, "max": MAX_MARGIN, "step": 1,
+                                      "tooltip": _T(
+                "Bottom margin, rounded to multiple_of; dragging the frame writes it live.",
+                "Нижнее поле, округляется по multiple_of; перетаскивание рамки меняет его сразу.")}),
+            "fit_ratio": (["off"] + list(RATIOS.keys()), {"default": "off", "tooltip": _T(
+                "Pad the canvas to this aspect; dragging a handle sets it to off.",
+                "Дополнить холст до этого соотношения; перетаскивание ручки ставит off.")}),
+            "fill_mode": (FILL_MODES, {"default": "color", "tooltip": _T(
+                "How the new canvas area is filled. color is the default: a flat colour, which "
+                "outpaint LoRAs usually expect.",
+                "Чем заполняется новая область холста. По умолчанию color — ровный цвет, его "
+                "обычно ждут outpaint-LoRA.")}),
+            "fill_color": ("STRING", {"default": "#000000", "tooltip": _T(
+                "Fill colour for fill_mode = color. The panel has a 24-swatch palette.",
+                "Цвет заливки для fill_mode = color. В панели есть палитра на 24 образца.")}),
+            "upscale_mode": (UPSCALE_MODES, {"default": "disabled", "tooltip": _T(
+                "How the cut-out is rescaled for the model.",
+                "Как кадр масштабируется под разрешение модели.")}),
+            "target_width": ("INT", {"default": 1024, "min": 64, "max": 8192, "step": 8,
+                                     "tooltip": _T("Target width.", "Нужная ширина.")}),
+            "target_height": ("INT", {"default": 1024, "min": 64, "max": 8192, "step": 8,
+                                      "tooltip": _T("Target height.", "Нужная высота.")}),
+            "scale_factor": ("FLOAT", {"default": 1.5, "min": 0.1, "max": 8.0, "step": 0.05,
+                                       "tooltip": _T("Scale multiplier.", "Множитель масштаба.")}),
+            "megapixels": ("FLOAT", {"default": 1.0, "min": 0.05, "max": 16.0, "step": 0.05,
+                                     "tooltip": _T("Target megapixels, 1 MP = 1 000 000 px.",
+                                                   "Нужные мегапиксели, 1 Мп = 1 000 000 px.")}),
+            "upscale_method": (METHODS, {"default": "lanczos", "tooltip": _T(
+                "Resampling filter; lanczos is computed in float32.",
+                "Фильтр масштабирования; lanczos считается во float32.")}),
+            "context_expand": ("FLOAT", {"default": 1.0, "min": 1.0, "max": 4.0, "step": 0.05,
                                          "tooltip": _T(
-                    "Right margin, rounded to multiple_of; dragging the frame writes it live.",
-                    "Правое поле, округляется по multiple_of; перетаскивание рамки меняет его сразу.")}),
-                "extend_top": ("INT", {"default": 0, "min": 0, "max": MAX_MARGIN, "step": 1,
-                                       "tooltip": _T(
-                    "Top margin, rounded to multiple_of; dragging the frame writes it live.",
-                    "Верхнее поле, округляется по multiple_of; перетаскивание рамки меняет его сразу.")}),
-                "extend_bottom": ("INT", {"default": 0, "min": 0, "max": MAX_MARGIN, "step": 1,
-                                          "tooltip": _T(
-                    "Bottom margin, rounded to multiple_of; dragging the frame writes it live.",
-                    "Нижнее поле, округляется по multiple_of; перетаскивание рамки меняет его сразу.")}),
-                "fit_ratio": (["off"] + list(RATIOS.keys()), {"default": "off", "tooltip": _T(
-                    "Pad the canvas to this aspect; dragging a handle sets it to off.",
-                    "Дополнить холст до этого соотношения; перетаскивание ручки ставит off.")}),
-                "fill_mode": (FILL_MODES, {"default": "color", "tooltip": _T(
-                    "How the new canvas area is filled. color is the default: a flat colour, which "
-                    "outpaint LoRAs usually expect.",
-                    "Чем заполняется новая область холста. По умолчанию color — ровный цвет, его "
-                    "обычно ждут outpaint-LoRA.")}),
-                "fill_color": ("STRING", {"default": "#000000", "tooltip": _T(
-                    "Fill colour for fill_mode = color. The panel has a 24-swatch palette.",
-                    "Цвет заливки для fill_mode = color. В панели есть палитра на 24 образца.")}),
-                "upscale_mode": (UPSCALE_MODES, {"default": "disabled", "tooltip": _T(
-                    "How the cut-out is rescaled for the model.",
-                    "Как кадр масштабируется под разрешение модели.")}),
-                "target_width": ("INT", {"default": 1024, "min": 64, "max": 8192, "step": 8,
-                                         "tooltip": _T("Target width.", "Нужная ширина.")}),
-                "target_height": ("INT", {"default": 1024, "min": 64, "max": 8192, "step": 8,
-                                          "tooltip": _T("Target height.", "Нужная высота.")}),
-                "scale_factor": ("FLOAT", {"default": 1.5, "min": 0.1, "max": 8.0, "step": 0.05,
-                                           "tooltip": _T("Scale multiplier.", "Множитель масштаба.")}),
-                "megapixels": ("FLOAT", {"default": 1.0, "min": 0.05, "max": 16.0, "step": 0.05,
-                                         "tooltip": _T("Target megapixels, 1 MP = 1 000 000 px.",
-                                                       "Нужные мегапиксели, 1 Мп = 1 000 000 px.")}),
-                "upscale_method": (METHODS, {"default": "lanczos", "tooltip": _T(
-                    "Resampling filter; lanczos is computed in float32.",
-                    "Фильтр масштабирования; lanczos считается во float32.")}),
-                "context_expand": ("FLOAT", {"default": 1.0, "min": 1.0, "max": 4.0, "step": 0.05,
-                                             "tooltip": _T(
-                    "Grow the box by a fraction of its own size (ignored in canvas scope).",
-                    "Увеличивает кадр на долю его размера (в режиме canvas не используется).")}),
-                "stay_in_image": ("BOOLEAN", {"default": True, "tooltip": _T(
-                    "Keep the box inside the picture (ignored while expanding or in canvas scope).",
-                    "Держать кадр внутри картинки (не действует при расширении и в режиме canvas).")}),
-                "mask_expand": ("INT", {"default": 0, "min": -256, "max": 256, "step": 1, "tooltip": _T(
-                    "Expand (+) or shrink (-) the repaint mask.",
-                    "Расширяет (+) или сужает (-) маску перерисовки.")}),
-                "mask_blur": ("INT", {"default": 0, "min": 0, "max": 256, "step": 1, "tooltip": _T(
-                    "Soften the mask the model sees.", "Размывает границы маски для модели.")}),
-                "mask_fill_holes": ("BOOLEAN", {"default": False, "tooltip": _T(
-                    "Fill enclosed holes (needs scipy or opencv).",
-                    "Заполнить замкнутые пустоты (нужен scipy или opencv).")}),
-                "mask_invert": ("BOOLEAN", {"default": False, "tooltip": _T(
-                    "Invert the mask.", "Инвертировать маску.")}),
-                "mask_threshold": ("FLOAT", {"default": 0.01, "min": 0.0, "max": 0.99, "step": 0.01,
-                                             "tooltip": _T(
-                    "Values below this are treated as empty.",
-                    "Значения ниже этого считаются пустыми.")}),
-                "mask_region": (["all", "largest"], {"default": "all", "tooltip": _T(
-                    "Keep every blob or only the largest one.",
-                    "Оставить все пятна или только крупнейшее.")}),
-                "pause_for_crop": ("BOOLEAN", {"default": False, "tooltip": _T(
-                    "Pause on a new input image; the mask and frame are re-read on Resume.",
-                    "Остановиться на новом изображении; маска и рамка перечитываются по Resume.")}),
-                "device_mode": (["cpu", "gpu"], {"default": "cpu", "tooltip": _T(
-                    "gpu speeds up blur, morphology and interpolate.",
-                    "gpu ускоряет размытие, морфологию и interpolate.")}),
-            },
-            "optional": {
-                "image": ("IMAGE", {"tooltip": _T(
-                    "Connected frames win over the file source below.",
-                    "Подключённые кадры важнее файлового источника ниже.")}),
-                "image_name": ([""] + _input_images(), {"default": "", "tooltip": _T(
-                    "Picture from the input folder. Drop a file onto the node to add it here.",
-                    "Картинка из папки input. Перетащите файл на ноду, чтобы добавить его сюда.")}),
-                "custom_path": ("STRING", {"default": "", "tooltip": _T(
-                    "Absolute path to a picture; wins over image_name.",
-                    "Абсолютный путь к картинке; важнее image_name.")}),
-                "mask": ("MASK", {"tooltip": _T(
-                    "Area to repaint. A mask painted in the node replaces it.",
-                    "Область перерисовки. Маска, нарисованная в ноде, заменяет её.")}),
-                "context_mask": ("MASK", {"tooltip": _T(
-                    "Extra area to keep in the cut-out, never repainted (mask mode, region scope).",
-                    "Дополнительная область в кадре, не перерисовывается (режим mask, scope=region).")}),
-            },
+                "Grow the box by a fraction of its own size (ignored in canvas scope).",
+                "Увеличивает кадр на долю его размера (в режиме canvas не используется).")}),
+            "stay_in_image": ("BOOLEAN", {"default": True, "tooltip": _T(
+                "Keep the box inside the picture (ignored while expanding or in canvas scope).",
+                "Держать кадр внутри картинки (не действует при расширении и в режиме canvas).")}),
+            "mask_expand": ("INT", {"default": 0, "min": -256, "max": 256, "step": 1, "tooltip": _T(
+                "Expand (+) or shrink (-) the repaint mask.",
+                "Расширяет (+) или сужает (-) маску перерисовки.")}),
+            "mask_blur": ("INT", {"default": 0, "min": 0, "max": 256, "step": 1, "tooltip": _T(
+                "Soften the mask the model sees.", "Размывает границы маски для модели.")}),
+            "mask_fill_holes": ("BOOLEAN", {"default": False, "tooltip": _T(
+                "Fill enclosed holes (needs scipy or opencv).",
+                "Заполнить замкнутые пустоты (нужен scipy или opencv).")}),
+            "mask_invert": ("BOOLEAN", {"default": False, "tooltip": _T(
+                "Invert the mask.", "Инвертировать маску.")}),
+            "mask_threshold": ("FLOAT", {"default": 0.01, "min": 0.0, "max": 0.99, "step": 0.01,
+                                         "tooltip": _T(
+                "Values below this are treated as empty.",
+                "Значения ниже этого считаются пустыми.")}),
+            "mask_region": (["all", "largest"], {"default": "all", "tooltip": _T(
+                "Keep every blob or only the largest one.",
+                "Оставить все пятна или только крупнейшее.")}),
+            "pause_for_crop": ("BOOLEAN", {"default": False, "tooltip": _T(
+                "Pause on a new input image; the mask and frame are re-read on Resume.",
+                "Остановиться на новом изображении; маска и рамка перечитываются по Resume.")}),
+            "device_mode": (["cpu", "gpu"], {"default": "cpu", "tooltip": _T(
+                "gpu speeds up blur, morphology and interpolate.",
+                "gpu ускоряет размытие, морфологию и interpolate.")}),
+        }
+        required.update(_orientation_inputs())
+        optional: Dict[str, Any] = {
+            "image": ("IMAGE", {"tooltip": _T(
+                "Connected frames win over the file source below.",
+                "Подключённые кадры важнее файлового источника ниже.")}),
+        }
+        optional.update(_source_inputs())
+        optional["mask"] = ("MASK", {"tooltip": _T(
+            "Area to repaint. A mask painted in the node replaces it.",
+            "Область перерисовки. Маска, нарисованная в ноде, заменяет её.")})
+        optional["context_mask"] = ("MASK", {"tooltip": _T(
+            "Extra area to keep in the cut-out, never repainted (mask mode, region scope).",
+            "Дополнительная область в кадре, не перерисовывается (режим mask, scope=region).")})
+        return {
+            "required": required,
+            "optional": optional,
             "hidden": {"unique_id": "UNIQUE_ID"},
         }
 
@@ -1695,14 +2260,19 @@ class AGSoft_Inpaint_Crop:
              mask_expand: int = 0, mask_blur: int = 0, mask_fill_holes: bool = False,
              mask_invert: bool = False, mask_threshold: float = 0.01, mask_region: str = "all",
              pause_for_crop: bool = False, device_mode: str = "cpu",
+             flip_mode: str = "none", angle_degrees: int = 0, rotation_preset: str = "none",
              image_name: str = "", custom_path: str = "",
              image: Optional[torch.Tensor] = None,
              mask: Optional[torch.Tensor] = None, context_mask: Optional[torch.Tensor] = None,
              unique_id: Any = None) -> Tuple:
         img = _resolve_image(image, custom_path, image_name)
+        angle = _resolve_angle(angle_degrees, rotation_preset)
+        img = _orient(img, angle, flip_mode)
         n, ih, iw, _ = img.shape
         dev = _device(device_mode)
         uid = str(unique_id) if unique_id is not None else ""
+        src_key = "tensor" if image is not None else (
+            str(custom_path).strip() if str(custom_path).strip() else str(image_name))
         mult = max(1, int(multiple_of))
         if not outpaint:
             extend_left = extend_right = extend_top = extend_bottom = 0
@@ -1715,22 +2285,25 @@ class AGSoft_Inpaint_Crop:
         extend_right = min(MAX_MARGIN, _snap_grid(extend_right, mult))
         extend_top = min(MAX_MARGIN, _snap_grid(extend_top, mult))
         extend_bottom = min(MAX_MARGIN, _snap_grid(extend_bottom, mult))
-        source, mask_src = _paint_source(uid, mask, n, ih, iw)
+        source, mask_src = _paint_source(uid, mask, n, ih, iw, angle, flip_mode)
         has_mask = mask_src != "none"
-        ctx = None if context_mask is None else _norm_mask(context_mask, n, ih, iw)
+        ctx = None
+        if context_mask is not None:
+            ctx = _norm_mask(_orient(_as_mask_batch(context_mask), angle, flip_mode, mask=True),
+                             n, ih, iw)
         rect = _rect_from_json(crop_coords, iw, ih)
         if region_mode == "frame" and rect is None:
             rect = (0, 0, ih, iw)
         paint = self._build_mask(source, has_mask, rect, region_mode, float(mask_threshold),
                                  bool(mask_invert), bool(mask_fill_holes),
                                  mask_region == "largest", int(mask_expand), dev)
-        _publish_state(uid, "crop", img, paint, mask_src)
+        _publish_state(uid, "crop", img, paint, mask_src, None, src_key)
         sig = _fast_sig(img)
         if uid and pause_for_crop and _server is not None and _SIG.get(uid) != sig:
             crop_coords = self._pause(uid, crop_coords)
             # Re-read after the pause: edits made while waiting must reach the model.
             # Перечитываем после паузы: правки во время ожидания обязаны уйти в модель.
-            source, mask_src = _paint_source(uid, mask, n, ih, iw)
+            source, mask_src = _paint_source(uid, mask, n, ih, iw, angle, flip_mode)
             has_mask = mask_src != "none"
             rect = _rect_from_json(crop_coords, iw, ih)
             if region_mode == "frame" and rect is None:
@@ -1791,16 +2364,18 @@ class AGSoft_Inpaint_Crop:
                                "off_y": plan["off_y"], "model_w": mw, "model_h": mh})
         en = (f"cut-out {cw}x{ch} @ ({x1},{y1}) -> model {mw}x{mh}, frames {n}, "
               f"mode {region_mode}/{crop_scope}, grid {mult}, mask {mask_src}, "
-              f"canvas {plan['canvas_w']}x{plan['canvas_h']}, fill {fill_mode}")
+              f"canvas {plan['canvas_w']}x{plan['canvas_h']}, fill {fill_mode}, "
+              f"rotate {angle % 360}, flip {flip_mode}")
         ru = (f"обрезка {cw}x{ch} @ ({x1},{y1}) → модель {mw}x{mh}, кадров {n}, "
               f"режим {region_mode}/{crop_scope}, сетка {mult}, маска {mask_src}, "
-              f"холст {plan['canvas_w']}x{plan['canvas_h']}, заливка {fill_mode}")
+              f"холст {plan['canvas_w']}x{plan['canvas_h']}, заливка {fill_mode}, "
+              f"поворот {angle % 360}, отражение {flip_mode}")
         if plan["notes"]:
             en += " | " + _notes_text(plan["notes"], 0)
             ru += " | " + _notes_text(plan["notes"], 1)
         report = _T(en, ru)
         preview = _tint_preview(model_imgs, model_masks)
-        _publish_state(uid, "crop", img, paint, mask_src, plan)
+        _publish_state(uid, "crop", img, paint, mask_src, plan, src_key)
         if uid and uid in _STATE:
             _STATE[uid]["report"] = en
             _notify(uid, "agsoft_inpaint_state")
@@ -1837,15 +2412,14 @@ class AGSoft_Outpaint:
 
     DESCRIPTION = (
         "Expands the canvas around the image: a typed canvas size with an anchor, margins, or a "
-        "draggable canvas frame on the multiple_of grid. The image input is optional: image_name or "
-        "custom_path feeds the node directly. The new margins are filled and masked for the sampler; "
-        "the stitcher lets Inpaint Stitch restore the original pixel for pixel. "
+        "draggable canvas frame on the multiple_of grid. The source can be rotated and flipped "
+        "before the canvas is built. The image input is optional: the upload row, image_name, "
+        "the thumbnail picker or custom_path feeds the node directly. "
         "Press ? (top right) for the full guide.\n---\n"
         "Расширяет холст вокруг изображения: заданный размер с якорем, отступы либо перетаскиваемая "
-        "рамка холста по сетке multiple_of. Вход image опционален: image_name или custom_path кормит "
-        "ноду напрямую. Новые поля заливаются и помечаются маской для сэмплера; stitcher позволяет "
-        "Inpaint Stitch вернуть оригинал пиксель в пиксель. "
-        "Нажмите ? (справа сверху) — подробное руководство."
+        "рамка холста по сетке multiple_of. Источник можно повернуть и отразить до построения холста. "
+        "Вход image опционален: ряд загрузки, image_name, окно эскизов или custom_path кормит ноду "
+        "напрямую. Нажмите ? (справа сверху) — подробное руководство."
     )
     CATEGORY = "AGSoft/Inpainting"
     WEB_DIRECTORY = "./web"
@@ -1860,9 +2434,8 @@ class AGSoft_Outpaint:
            "Оригинал и смещение для Inpaint Stitch (output_size = extended)."),
         _T("Model width.", "Ширина для модели."),
         _T("Model height.", "Высота для модели."),
-        _T("Unmodified source image: feed a compare node or the stitch without a second Load Image.",
-           "Исходное изображение без изменений: можно подать в сравнение или в склейку без второго "
-           "Load Image."),
+        _T("Oriented source image, untouched otherwise.",
+           "Ориентированное исходное изображение, без прочих изменений."),
         _T("Canvas coordinates and geometry in JSON.", "Координаты и геометрия холста в JSON."),
         _T("Model input with the mask highlighted in red - a visual check, optional.",
            "Вход модели с красной подсветкой маски — визуальная проверка, подключать не обязательно."),
@@ -1871,108 +2444,106 @@ class AGSoft_Outpaint:
 
     @classmethod
     def INPUT_TYPES(cls) -> Dict[str, Any]:
+        required: Dict[str, Any] = {
+            "canvas_width": ("INT", {"default": 0, "min": 0, "max": MAX_CANVAS_SIDE, "step": 8,
+                                     "tooltip": _T(
+                "Target canvas width. 0 = use the margins below. A value below the picture width "
+                "is raised to it: this node only expands, use Inpaint Crop to cut.",
+                "Нужная ширина холста. 0 — брать отступы ниже. Значение меньше ширины картинки "
+                "поднимается до неё: нода только расширяет, для обрезки берите Inpaint Crop.")}),
+            "canvas_height": ("INT", {"default": 0, "min": 0, "max": MAX_CANVAS_SIDE, "step": 8,
+                                      "tooltip": _T(
+                "Target canvas height. 0 = use the margins below.",
+                "Нужная высота холста. 0 — брать отступы ниже.")}),
+            "anchor": (ANCHORS, {"default": "center", "tooltip": _T(
+                "Where the picture sits inside the typed canvas size. Ignored when both sizes "
+                "are 0.",
+                "Где стоит картинка внутри заданного размера холста. Не действует, если оба "
+                "размера равны 0.")}),
+            "extend_left": ("INT", {"default": 0, "min": 0, "max": MAX_MARGIN, "step": 1,
+                                    "tooltip": _T(
+                "Left margin, used when canvas_width = 0. Rounded to multiple_of; dragging the "
+                "frame writes it live and resets the typed sizes to 0.",
+                "Левое поле, работает при canvas_width = 0. Округляется по multiple_of; "
+                "перетаскивание рамки меняет его сразу и сбрасывает заданные размеры в 0.")}),
+            "extend_right": ("INT", {"default": 0, "min": 0, "max": MAX_MARGIN, "step": 1,
+                                     "tooltip": _T(
+                "Right margin, used when canvas_width = 0.",
+                "Правое поле, работает при canvas_width = 0.")}),
+            "extend_top": ("INT", {"default": 0, "min": 0, "max": MAX_MARGIN, "step": 1,
+                                   "tooltip": _T(
+                "Top margin, used when canvas_height = 0.",
+                "Верхнее поле, работает при canvas_height = 0.")}),
+            "extend_bottom": ("INT", {"default": 0, "min": 0, "max": MAX_MARGIN, "step": 1,
+                                      "tooltip": _T(
+                "Bottom margin, used when canvas_height = 0.",
+                "Нижнее поле, работает при canvas_height = 0.")}),
+            "fit_ratio": (["off"] + list(RATIOS.keys()), {"default": "off", "tooltip": _T(
+                "Pad the canvas to this aspect after the size; dragging a handle sets it to off.",
+                "Дополнить холст до соотношения после размера; перетаскивание ручки ставит off.")}),
+            "multiple_of": (MULTIPLES, {"default": "8", "tooltip": _T(
+                "Shared grid 1..256 for parameter arrows and frame handles. The canvas box is "
+                "rounded DOWN to it.",
+                "Единая сетка 1..256 для стрелок параметров и ручек рамки. Кадр холста "
+                "округляется ВНИЗ по ней.")}),
+            "fill_mode": (FILL_MODES, {"default": "color", "tooltip": _T(
+                "How the new margins are filled. color is the default: a flat colour, which "
+                "outpaint LoRAs usually expect.",
+                "Чем заполняются новые поля. По умолчанию color — ровный цвет, его обычно ждут "
+                "outpaint-LoRA.")}),
+            "fill_color": ("STRING", {"default": "#000000", "tooltip": _T(
+                "Fill colour for fill_mode = color. The panel has a 24-swatch palette.",
+                "Цвет заливки для fill_mode = color. В панели есть палитра на 24 образца.")}),
+            "feathering": ("INT", {"default": 16, "min": 0, "max": 256, "step": 1, "tooltip": _T(
+                "Seam width used later by Stitch, not the model mask.",
+                "Ширина стыка для Inpaint Stitch, а не маска для модели.")}),
+            "mask_expand": ("INT", {"default": 0, "min": -256, "max": 256, "step": 1, "tooltip": _T(
+                "Expand (+) or shrink (-) the extra repaint mask inside the picture.",
+                "Расширяет (+) или сужает (-) дополнительную маску внутри картинки.")}),
+            "mask_blur": ("INT", {"default": 0, "min": 0, "max": 256, "step": 1, "tooltip": _T(
+                "Soften the mask edges; helps the seam between the old and the new area.",
+                "Размывает границы маски; помогает стыку старой и новой области.")}),
+            "mask_invert": ("BOOLEAN", {"default": False, "tooltip": _T(
+                "Invert the extra mask. The new margins stay marked anyway.",
+                "Инвертировать дополнительную маску. Новые поля всё равно помечаются.")}),
+            "mask_threshold": ("FLOAT", {"default": 0.01, "min": 0.0, "max": 0.99, "step": 0.01,
+                                         "tooltip": _T(
+                "Values below this are treated as empty.",
+                "Значения ниже этого считаются пустыми.")}),
+            "upscale_mode": (UPSCALE_MODES, {"default": "disabled", "tooltip": _T(
+                "Rescale the finished canvas for the model; the mask follows with NEAREST.",
+                "Масштабировать готовый холст под модель; маска следует методом NEAREST.")}),
+            "target_width": ("INT", {"default": 1024, "min": 64, "max": 8192, "step": 8,
+                                     "tooltip": _T("Model width.", "Ширина для модели.")}),
+            "target_height": ("INT", {"default": 1024, "min": 64, "max": 8192, "step": 8,
+                                      "tooltip": _T("Model height.", "Высота для модели.")}),
+            "scale_factor": ("FLOAT", {"default": 1.5, "min": 0.1, "max": 8.0, "step": 0.05,
+                                       "tooltip": _T("Scale multiplier.", "Множитель масштаба.")}),
+            "megapixels": ("FLOAT", {"default": 1.0, "min": 0.05, "max": 16.0, "step": 0.05,
+                                     "tooltip": _T("Target megapixels, 1 MP = 1 000 000 px.",
+                                                   "Нужные мегапиксели, 1 Мп = 1 000 000 px.")}),
+            "upscale_method": (METHODS, {"default": "lanczos", "tooltip": _T(
+                "Resampling filter; lanczos is computed in float32.",
+                "Фильтр масштабирования; lanczos считается во float32.")}),
+            "device_mode": (["cpu", "gpu"], {"default": "cpu", "tooltip": _T(
+                "gpu speeds up blur, morphology and interpolate.",
+                "gpu ускоряет размытие, морфологию и interpolate.")}),
+        }
+        required.update(_orientation_inputs())
+        optional: Dict[str, Any] = {
+            "image": ("IMAGE", {"tooltip": _T(
+                "Connected frames win over the file source below.",
+                "Подключённые кадры важнее файлового источника ниже.")}),
+        }
+        optional.update(_source_inputs())
+        optional["mask"] = ("MASK", {"tooltip": _T(
+            "Extra area to repaint INSIDE the picture. A mask painted in the node replaces "
+            "it. The new margins are marked regardless.",
+            "Дополнительная область перерисовки ВНУТРИ картинки. Маска, нарисованная в ноде, "
+            "заменяет её. Новые поля помечаются независимо.")})
         return {
-            "required": {
-                "canvas_width": ("INT", {"default": 0, "min": 0, "max": MAX_CANVAS_SIDE, "step": 8,
-                                         "tooltip": _T(
-                    "Target canvas width. 0 = use the margins below. A value below the picture width "
-                    "is raised to it: this node only expands, use Inpaint Crop to cut.",
-                    "Нужная ширина холста. 0 — брать отступы ниже. Значение меньше ширины картинки "
-                    "поднимается до неё: нода только расширяет, для обрезки берите Inpaint Crop.")}),
-                "canvas_height": ("INT", {"default": 0, "min": 0, "max": MAX_CANVAS_SIDE, "step": 8,
-                                          "tooltip": _T(
-                    "Target canvas height. 0 = use the margins below.",
-                    "Нужная высота холста. 0 — брать отступы ниже.")}),
-                "anchor": (ANCHORS, {"default": "center", "tooltip": _T(
-                    "Where the picture sits inside the typed canvas size. Ignored when both sizes "
-                    "are 0.",
-                    "Где стоит картинка внутри заданного размера холста. Не действует, если оба "
-                    "размера равны 0.")}),
-                "extend_left": ("INT", {"default": 0, "min": 0, "max": MAX_MARGIN, "step": 1,
-                                        "tooltip": _T(
-                    "Left margin, used when canvas_width = 0. Rounded to multiple_of; dragging the "
-                    "frame writes it live and resets the typed sizes to 0.",
-                    "Левое поле, работает при canvas_width = 0. Округляется по multiple_of; "
-                    "перетаскивание рамки меняет его сразу и сбрасывает заданные размеры в 0.")}),
-                "extend_right": ("INT", {"default": 0, "min": 0, "max": MAX_MARGIN, "step": 1,
-                                         "tooltip": _T(
-                    "Right margin, used when canvas_width = 0.",
-                    "Правое поле, работает при canvas_width = 0.")}),
-                "extend_top": ("INT", {"default": 0, "min": 0, "max": MAX_MARGIN, "step": 1,
-                                       "tooltip": _T(
-                    "Top margin, used when canvas_height = 0.",
-                    "Верхнее поле, работает при canvas_height = 0.")}),
-                "extend_bottom": ("INT", {"default": 0, "min": 0, "max": MAX_MARGIN, "step": 1,
-                                          "tooltip": _T(
-                    "Bottom margin, used when canvas_height = 0.",
-                    "Нижнее поле, работает при canvas_height = 0.")}),
-                "fit_ratio": (["off"] + list(RATIOS.keys()), {"default": "off", "tooltip": _T(
-                    "Pad the canvas to this aspect after the size; dragging a handle sets it to off.",
-                    "Дополнить холст до соотношения после размера; перетаскивание ручки ставит off.")}),
-                "multiple_of": (MULTIPLES, {"default": "8", "tooltip": _T(
-                    "Shared grid 1..256 for parameter arrows and frame handles. The canvas box is "
-                    "rounded DOWN to it.",
-                    "Единая сетка 1..256 для стрелок параметров и ручек рамки. Кадр холста "
-                    "округляется ВНИЗ по ней.")}),
-                "fill_mode": (FILL_MODES, {"default": "color", "tooltip": _T(
-                    "How the new margins are filled. color is the default: a flat colour, which "
-                    "outpaint LoRAs usually expect.",
-                    "Чем заполняются новые поля. По умолчанию color — ровный цвет, его обычно ждут "
-                    "outpaint-LoRA.")}),
-                "fill_color": ("STRING", {"default": "#000000", "tooltip": _T(
-                    "Fill colour for fill_mode = color. The panel has a 24-swatch palette.",
-                    "Цвет заливки для fill_mode = color. В панели есть палитра на 24 образца.")}),
-                "feathering": ("INT", {"default": 16, "min": 0, "max": 256, "step": 1, "tooltip": _T(
-                    "Seam width used later by Stitch, not the model mask.",
-                    "Ширина стыка для Inpaint Stitch, а не маска для модели.")}),
-                "mask_expand": ("INT", {"default": 0, "min": -256, "max": 256, "step": 1, "tooltip": _T(
-                    "Expand (+) or shrink (-) the extra repaint mask inside the picture.",
-                    "Расширяет (+) или сужает (-) дополнительную маску внутри картинки.")}),
-                "mask_blur": ("INT", {"default": 0, "min": 0, "max": 256, "step": 1, "tooltip": _T(
-                    "Soften the mask edges; helps the seam between the old and the new area.",
-                    "Размывает границы маски; помогает стыку старой и новой области.")}),
-                "mask_invert": ("BOOLEAN", {"default": False, "tooltip": _T(
-                    "Invert the extra mask. The new margins stay marked anyway.",
-                    "Инвертировать дополнительную маску. Новые поля всё равно помечаются.")}),
-                "mask_threshold": ("FLOAT", {"default": 0.01, "min": 0.0, "max": 0.99, "step": 0.01,
-                                             "tooltip": _T(
-                    "Values below this are treated as empty.",
-                    "Значения ниже этого считаются пустыми.")}),
-                "upscale_mode": (UPSCALE_MODES, {"default": "disabled", "tooltip": _T(
-                    "Rescale the finished canvas for the model; the mask follows with NEAREST.",
-                    "Масштабировать готовый холст под модель; маска следует методом NEAREST.")}),
-                "target_width": ("INT", {"default": 1024, "min": 64, "max": 8192, "step": 8,
-                                         "tooltip": _T("Model width.", "Ширина для модели.")}),
-                "target_height": ("INT", {"default": 1024, "min": 64, "max": 8192, "step": 8,
-                                          "tooltip": _T("Model height.", "Высота для модели.")}),
-                "scale_factor": ("FLOAT", {"default": 1.5, "min": 0.1, "max": 8.0, "step": 0.05,
-                                           "tooltip": _T("Scale multiplier.", "Множитель масштаба.")}),
-                "megapixels": ("FLOAT", {"default": 1.0, "min": 0.05, "max": 16.0, "step": 0.05,
-                                         "tooltip": _T("Target megapixels, 1 MP = 1 000 000 px.",
-                                                       "Нужные мегапиксели, 1 Мп = 1 000 000 px.")}),
-                "upscale_method": (METHODS, {"default": "lanczos", "tooltip": _T(
-                    "Resampling filter; lanczos is computed in float32.",
-                    "Фильтр масштабирования; lanczos считается во float32.")}),
-                "device_mode": (["cpu", "gpu"], {"default": "cpu", "tooltip": _T(
-                    "gpu speeds up blur, morphology and interpolate.",
-                    "gpu ускоряет размытие, морфологию и interpolate.")}),
-            },
-            "optional": {
-                "image": ("IMAGE", {"tooltip": _T(
-                    "Connected frames win over the file source below.",
-                    "Подключённые кадры важнее файлового источника ниже.")}),
-                "image_name": ([""] + _input_images(), {"default": "", "tooltip": _T(
-                    "Picture from the input folder. Drop a file onto the node to add it here.",
-                    "Картинка из папки input. Перетащите файл на ноду, чтобы добавить его сюда.")}),
-                "custom_path": ("STRING", {"default": "", "tooltip": _T(
-                    "Absolute path to a picture; wins over image_name.",
-                    "Абсолютный путь к картинке; важнее image_name.")}),
-                "mask": ("MASK", {"tooltip": _T(
-                    "Extra area to repaint INSIDE the picture. A mask painted in the node replaces "
-                    "it. The new margins are marked regardless.",
-                    "Дополнительная область перерисовки ВНУТРИ картинки. Маска, нарисованная в ноде, "
-                    "заменяет её. Новые поля помечаются независимо.")}),
-            },
+            "required": required,
+            "optional": optional,
             "hidden": {"unique_id": "UNIQUE_ID"},
         }
 
@@ -1989,19 +2560,25 @@ class AGSoft_Outpaint:
                  mask_invert: bool = False, mask_threshold: float = 0.01,
                  upscale_mode: str = "disabled", target_width: int = 1024, target_height: int = 1024,
                  scale_factor: float = 1.5, megapixels: float = 1.0, upscale_method: str = "lanczos",
-                 device_mode: str = "cpu", image_name: str = "", custom_path: str = "",
+                 device_mode: str = "cpu",
+                 flip_mode: str = "none", angle_degrees: int = 0, rotation_preset: str = "none",
+                 image_name: str = "", custom_path: str = "",
                  image: Optional[torch.Tensor] = None, mask: Optional[torch.Tensor] = None,
                  unique_id: Any = None) -> Tuple:
         img = _resolve_image(image, custom_path, image_name)
+        angle = _resolve_angle(angle_degrees, rotation_preset)
+        img = _orient(img, angle, flip_mode)
         n, ih, iw, _ = img.shape
         dev = _device(device_mode)
         uid = str(unique_id) if unique_id is not None else ""
+        src_key = "tensor" if image is not None else (
+            str(custom_path).strip() if str(custom_path).strip() else str(image_name))
         mult = max(1, int(multiple_of))
         el = min(MAX_MARGIN, _snap_grid(extend_left, mult))
         er = min(MAX_MARGIN, _snap_grid(extend_right, mult))
         et = min(MAX_MARGIN, _snap_grid(extend_top, mult))
         eb = min(MAX_MARGIN, _snap_grid(extend_bottom, mult))
-        source, mask_src = _paint_source(uid, mask, n, ih, iw)
+        source, mask_src = _paint_source(uid, mask, n, ih, iw, angle, flip_mode)
         paint = torch.stack([
             _mask_ops(source[i].clone(), float(mask_threshold), bool(mask_invert),
                       False, False, int(mask_expand), dev)
@@ -2009,7 +2586,7 @@ class AGSoft_Outpaint:
         plan = _plan_outpaint(iw, ih, (el, er, et, eb), int(canvas_width), int(canvas_height),
                               anchor, mult, fit_ratio, upscale_mode, int(target_width),
                               int(target_height), float(scale_factor), float(megapixels))
-        _publish_state(uid, "outpaint", img, paint, mask_src, plan)
+        _publish_state(uid, "outpaint", img, paint, mask_src, plan, src_key)
         y1, x1, y2, x2 = plan["box"]
         cw, ch = plan["crop_w"], plan["crop_h"]
         mw, mh = plan["model_w"], plan["model_h"]
@@ -2047,10 +2624,12 @@ class AGSoft_Outpaint:
                                "off_y": plan["off_y"], "model_w": mw, "model_h": mh})
         en = (f"expand {iw}x{ih} -> canvas {plan['canvas_w']}x{plan['canvas_h']} "
               f"-> box {cw}x{ch} -> model {mw}x{mh}, frames {n}, grid {mult}, "
-              f"anchor {anchor}, mask {mask_src}, fill {fill_mode}")
+              f"anchor {anchor}, mask {mask_src}, fill {fill_mode}, "
+              f"rotate {angle % 360}, flip {flip_mode}")
         ru = (f"расширение {iw}x{ih} → холст {plan['canvas_w']}x{plan['canvas_h']} "
               f"→ кадр {cw}x{ch} → модель {mw}x{mh}, кадров {n}, сетка {mult}, "
-              f"якорь {anchor}, маска {mask_src}, заливка {fill_mode}")
+              f"якорь {anchor}, маска {mask_src}, заливка {fill_mode}, "
+              f"поворот {angle % 360}, отражение {flip_mode}")
         if plan["notes"]:
             en += " | " + _notes_text(plan["notes"], 0)
             ru += " | " + _notes_text(plan["notes"], 1)
@@ -2068,9 +2647,11 @@ class AGSoft_Inpaint_Stitch:
     DESCRIPTION = (
         "Puts the generated result back into the original, matches its color and blends the seam. "
         "Accepts the stitcher from Inpaint Crop and from Outpaint; output_size = extended keeps the "
-        "expanded canvas. Press ? (top right) for the full guide.\n---\n"
+        "expanded canvas, and the orientation of the source node is preserved. "
+        "Press ? (top right) for the full guide.\n---\n"
         "Вставляет результат обратно в оригинал, подгоняет цвет и сглаживает стык. Принимает stitcher "
-        "от Inpaint Crop и от Outpaint; output_size = extended сохраняет расширенный холст. "
+        "от Inpaint Crop и от Outpaint; output_size = extended сохраняет расширенный холст, "
+        "ориентация исходной ноды сохраняется. "
         "Нажмите ? (справа сверху) — подробное руководство."
     )
     CATEGORY = "AGSoft/Inpainting"
