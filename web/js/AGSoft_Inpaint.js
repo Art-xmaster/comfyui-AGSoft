@@ -6,34 +6,29 @@
 // JS-расширение для 🖼️✂️AGSoft Inpaint Crop, 🖼️↔️AGSoft Outpaint,
 // 🖼️🧵AGSoft Inpaint Stitch.
 //
-// ⚡ Help "?" lives in the node header in BOTH renderers: a canvas badge in
-//   Classic, and a real DOM button injected next to the title in Nodes 2.0,
-//   where canvas hooks are never called and a painted badge cannot exist.
-//   Справка «?» живёт в заголовке в ОБОИХ рендерерах: канвас-бейдж в Classic и
-//   настоящая DOM-кнопка рядом с названием в Nodes 2.0, где canvas-хуки не
-//   вызываются и нарисованный бейдж существовать не может.
-// ⚡ The native upload row (image_upload) is never auto-hidden; a fallback row
-//   is created when the frontend does not provide one, and after an upload
-//   custom_path is cleared so the chosen file really becomes the source.
-//   Нативный ряд загрузки (image_upload) не скрывается; если фронтенд его не
-//   создал, создаётся свой, а после загрузки custom_path очищается, чтобы
-//   выбранный файл действительно стал источником.
-// ⚡ Rotate + flip mirror the server: the preview is built in the oriented space,
-//   so the frame, the badges and the brush all agree with the Python pipeline.
-//   Поворот и отражение зеркалят сервер: превью строится в ориентированном
-//   пространстве, поэтому рамка, бейджи и кисть совпадают с пайплайном Python.
-// ⚡ Thumbnail picker: input / output folders, subfolders, search, virtual grid,
-//   arrows + Enter. Picking from output copies the file into input first.
-//   Окно эскизов: папки input / output, подпапки, поиск, виртуальная сетка,
-//   стрелки + Enter. Выбор из output сначала копирует файл в input.
-// ⚡ custom_path gets a real preview right away; drop accepts files, /view links,
-//   file:// paths and http(s) links, and the link wins over the re-encoded copy.
-//   custom_path сразу получает превью; дроп принимает файлы, ссылки /view,
-//   пути file:// и ссылки http(s), причём ссылка важнее пережатой копии.
-// ⚡ The panel never overflows the node: when the space left is smaller than the
-//   minimum, the node grows instead of pushing the status lines outside.
-//   Панель не выезжает за ноду: если места меньше минимума, нода дорастает,
-//   а не выталкивает строки статуса наружу.
+// ⚡ The server publishes the UNORIENTED frame plus angle/flip, so orientation is
+//   applied exactly once here: resetting the angle to 0 straightens the preview
+//   at once instead of keeping a stale rotated picture.
+//   Сервер отдаёт НЕориентированный кадр плюс угол/отражение, поэтому ориентация
+//   применяется ровно один раз: сброс угла в 0 сразу выпрямляет превью.
+// ⚡ Rotation handle above the picture: 1 degree, Shift = 15, right angles are
+//   magnetic (Alt off). Strokes remember their orientation and are re-projected,
+//   so a painted mask turns WITH the picture instead of stretching.
+//   Ручка поворота над картинкой: 1 градус, Shift = 15, прямые углы намагничены
+//   (Alt выключает). Штрихи помнят ориентацию и перепроецируются, поэтому маска
+//   поворачивается ВМЕСТЕ с картинкой, а не растягивается.
+// ⚡ Grabbing a canvas handle first freezes the visible geometry into the margins
+//   and only then releases the ratio / typed size: the frame no longer jumps.
+//   Захват ручки холста сначала фиксирует видимую геометрию в отступах и только
+//   потом снимает пропорцию / заданный размер: рамка больше не прыгает.
+// ⚡ The mask preview is normalised into ALPHA and re-projected to the current
+//   orientation, so the highlight marks the mask and not the whole rectangle.
+//   Превью маски нормализуется в ALPHA и перепроецируется в текущую ориентацию,
+//   поэтому подсветка отмечает маску, а не весь прямоугольник.
+// ⚡ Help "?" in both renderers, native upload row, thumbnail picker, node-wide
+//   drop, a panel that never overflows the node, one multiple_of grid.
+//   Справка «?» в обоих рендерерах, нативный ряд загрузки, окно эскизов, дроп на
+//   всю ноду, панель без выезда за ноду, единая сетка multiple_of.
 //
 // Author: AGSoft
 // Date: 25.12.2026
@@ -41,7 +36,7 @@
 import { app } from "../../../scripts/app.js";
 import { api } from "../../../scripts/api.js";
 
-console.log("[AGSoft Inpaint] JS extension loaded v12.25r2 (header help in Nodes 2.0 + native upload row)");
+console.log("[AGSoft Inpaint] JS extension loaded v12.25r3 (single rotation + rotate handle + stroke reprojection + drag continuity)");
 
 const CROP_CLASS = "AGSoft_Inpaint_Crop";
 const OUTPAINT_CLASS = "AGSoft_Outpaint";
@@ -71,6 +66,9 @@ const MIN_RECT = 12;
 const MAX_MARGIN = 4096;
 const Y_OFF = -9999;
 const TAU = Math.PI * 2;
+const ROT_OFF = 26;
+const ROT_MAGNET = 2;
+const ROT_SHIFT = 15;
 const RESTORE_TICKS = [0, 60, 180, 420];
 const RESTORE_LOCK_MS = 1200;
 const PATH_DEBOUNCE_MS = 450;
@@ -126,12 +124,15 @@ const PALETTE = [
 ];
 const CURSORS = {
     nw: "nwse-resize", se: "nwse-resize", ne: "nesw-resize", sw: "nesw-resize",
-    n: "ns-resize", s: "ns-resize", e: "ew-resize", w: "ew-resize", move: "move",
+    n: "ns-resize", s: "ns-resize", e: "ew-resize", w: "ew-resize",
+    move: "move", rotate: "grab",
 };
 
 const livePanels = new Set();
 const controllers = new Set();
-const drag = { st: null, kind: "", sx: 0, sy: 0, rect: null, pan: null, box: null, target: "" };
+const drag = {
+    st: null, kind: "", sx: 0, sy: 0, rect: null, pan: null, box: null, target: "", rot: null,
+};
 let globalBound = false;
 let stylesDone = false;
 let tickTimer = 0;
@@ -159,6 +160,24 @@ const alignUp = (v, m) => (m > 1 ? Math.max(m, Math.ceil(v / m) * m) : Math.max(
 const alignDown = (v, m) => (m > 1 ? Math.max(1, Math.floor(v / m) * m) : Math.max(1, Math.round(v)));
 const alignNear = (v, m) => (m > 1 ? Math.max(m, iround(v / m) * m) : Math.max(1, Math.round(v)));
 const snapTo = (v, m) => (m > 1 ? Math.round(v / m) * m : Math.round(v));
+const angNorm = (a) => ((num(a, 0) % 360) + 360) % 360;
+
+function angGap(a, b) {
+    const d = Math.abs(angNorm(a) - angNorm(b)) % 360;
+    return d > 180 ? 360 - d : d;
+}
+
+// Right angles must stay exact: cos(90) is 6e-17 in JS, not 0.
+// Прямые углы обязаны быть точными: cos(90) в JS это 6e-17, а не 0.
+function trigSnap(t) {
+    if (Math.abs(t) < 1e-9) return 0;
+    if (Math.abs(Math.abs(t) - 1) < 1e-9) return t < 0 ? -1 : 1;
+    return t;
+}
+
+function flipSign(f) {
+    return [f === "horizontal" ? -1 : 1, f === "vertical" ? -1 : 1];
+}
 
 function samePoint(a, b) {
     if (!a && !b) return true;
@@ -180,16 +199,32 @@ function titleKey(text) {
     return String(text || "").replace(/[^\p{L}\p{N}]+/gu, "").toLowerCase();
 }
 
-// Screen px -> element content px. The DOM widget is scaled by the graph zoom,
-// so rect.width != clientWidth; the ratio restores the drawing coordinate space.
-// Экранные px -> контентные px элемента. DOM-виджет масштабирован масштабом графа,
-// поэтому rect.width != clientWidth; отношение возвращает систему координат рисунка.
+// Screen px -> element content px, so graph zoom never offsets the handles.
+// Экранные px -> контентные px, поэтому масштаб графа не смещает ручки.
 function localXY(el, clientX, clientY) {
     const r = el.getBoundingClientRect();
     if (!r.width || !r.height) return null;
     const kx = (el.clientWidth || r.width) / r.width;
     const ky = (el.clientHeight || r.height) / r.height;
     return { x: (clientX - r.left) * kx, y: (clientY - r.top) * ky };
+}
+
+// Forward / inverse of the canvas orientation transform (rotate then flip).
+// Прямое / обратное преобразование ориентации канваса (поворот, затем отражение).
+function orientPoint(x, y, rw, rh, ow, oh, a, f) {
+    const r = angNorm(a) * Math.PI / 180;
+    const c = trigSnap(Math.cos(r)), s = trigSnap(Math.sin(r));
+    const [fx, fy] = flipSign(f);
+    const u = x - rw / 2, v = y - rh / 2;
+    return { x: ow / 2 + fx * (u * c + v * s), y: oh / 2 + fy * (-u * s + v * c) };
+}
+
+function unorientPoint(x, y, ow, oh, rw, rh, a, f) {
+    const r = angNorm(a) * Math.PI / 180;
+    const c = trigSnap(Math.cos(r)), s = trigSnap(Math.sin(r));
+    const [fx, fy] = flipSign(f);
+    const U = fx * (x - ow / 2), V = fy * (y - oh / 2);
+    return { x: rw / 2 + (U * c - V * s), y: rh / 2 + (U * s + V * c) };
 }
 
 // Mirrors of the Python planners: one formula, two editors, no drift.
@@ -248,10 +283,6 @@ function modelSize(aw, ah, mult, v, square) {
     return [Math.max(1, Math.min(mw, MAX_MODEL_SIDE)), Math.max(1, Math.min(mh, MAX_MODEL_SIDE))];
 }
 
-// Orientation mirrors _resolve_angle / _rotate_frames: a preset overrides the
-// numeric angle, right angles permute pixels, other angles expand the frame.
-// Ориентация зеркалит _resolve_angle / _rotate_frames: пресет перебивает числовой
-// угол, прямые углы переставляют пиксели, остальные расширяют кадр.
 function resolveAngle(v) {
     const preset = String(v.rotation_preset || "none");
     if (preset !== "none") return num(preset, 0);
@@ -259,14 +290,12 @@ function resolveAngle(v) {
 }
 
 function rotationFactors(angle) {
-    const rad = (((num(angle, 0) % 360) + 360) % 360) * Math.PI / 180;
-    const c = Math.abs(Math.cos(rad));
-    const s = Math.abs(Math.sin(rad));
-    return { cos: c < 1e-9 ? 0 : c, sin: s < 1e-9 ? 0 : s };
+    const rad = angNorm(angle) * Math.PI / 180;
+    return { cos: trigSnap(Math.abs(Math.cos(rad))), sin: trigSnap(Math.abs(Math.sin(rad))) };
 }
 
 function rotateDims(w, h, angle) {
-    const a = ((num(angle, 0) % 360) + 360) % 360;
+    const a = angNorm(angle);
     if (!a) return { w: Math.max(1, w), h: Math.max(1, h) };
     if (a === 90 || a === 270) return { w: Math.max(1, h), h: Math.max(1, w) };
     if (a === 180) return { w: Math.max(1, w), h: Math.max(1, h) };
@@ -1113,9 +1142,7 @@ function filterThumbs() {
     if (!d) return;
     const term = d.search.value.trim().toLowerCase();
     const folder = d.folder.value;
-    d.current = d.kind === "input"
-        ? String(values(d.node).image_name || "")
-        : "";
+    d.current = d.kind === "input" ? String(values(d.node).image_name || "") : "";
     d.view = d.files.filter((item) => {
         if (folder !== "*" && item.subfolder !== folder) return false;
         if (!term) return true;
@@ -1434,6 +1461,7 @@ function bindGlobal() {
         drag.st = null;
         drag.kind = "";
         drag.target = "";
+        drag.rot = null;
         safe(() => st.dragEnd(kind, e), "dragEnd");
     };
     document.addEventListener("pointerup", endDrag, true);
@@ -1563,6 +1591,8 @@ function attach(node, kind) {
         img: null, rawImg: null, rawW: 0, rawH: 0, orientCanvas: null, orientKey: "",
         maskImg: null, before: null, after: null, cursor: null,
         imgW: 0, imgH: 0, maskBox: null, maskSrc: "none", boxKey: "",
+        serverOrient: { a: 0, f: "none" }, strokeOrient: null,
+        alphaCanvas: null, alphaKey: "", mA: null, mB: null,
         rect: { x: 0, y: 0, w: 0, h: 0 }, marquee: null,
         view: { zoom: 1, px: 0, py: 0 }, disp: null, wipe: 0.5,
         overlay: kind !== "outpaint", collapsed: false, ready: false, stamp: 0,
@@ -1659,6 +1689,11 @@ function attach(node, kind) {
         + "работы кисти подсветка включается сама."
         + (kind === "outpaint" ? " Здесь по умолчанию выключена." : " Здесь по умолчанию включена.");
 
+    const ROT_TIP = "Drag the round handle above the picture to rotate: 1 degree, Shift = 15, "
+        + "right angles are magnetic (Alt disables). Q = +90, H = flip, , and . = 1 degree.\n---\n"
+        + "Тяните круглую ручку над картинкой для поворота: 1 градус, Shift = 15, прямые углы "
+        + "намагничены (Alt отключает). Q = +90, H = отражение, , и . = 1 градус.";
+
     if (kind !== "stitch") {
         bPaint = mkBtn(bar, "🖌", "agi-icon",
             "Paint the mask (B). Left button paints, right button or Alt erases. "
@@ -1679,8 +1714,8 @@ function attach(node, kind) {
                 "Region mode: build the frame from the current cut-out (G).\n---\n"
                 + "Режим обрезки: построить рамку по текущему кадру обрезки (G).");
             bReset = mkBtn(bar, "↺", "agi-icon",
-                "Return to mask mode and drop the frame (R).\n---\n"
-                + "Вернуться в режим mask и убрать рамку (R).");
+                "Reset rotation, flip and the frame (R).\n---\n"
+                + "Сбросить поворот, отражение и рамку (R).");
         } else {
             bFit = mkBtn(bar, "⤢", "agi-icon",
                 "Fit the canvas to the picture: clear all margins and typed sizes (F).\n---\n"
@@ -1796,6 +1831,7 @@ function attach(node, kind) {
 
     const stage = document.createElement("div");
     stage.className = "agi-stage";
+    if (kind !== "stitch") stage.title = ROT_TIP;
     st.stage = stage;
     const cv = document.createElement("canvas");
     const empty = document.createElement("div");
@@ -1832,6 +1868,9 @@ function attach(node, kind) {
     st.grid = () => Math.max(1, parseInt(st.vals.multiple_of, 10) || 8);
     st.isCanvas = () => kind === "outpaint" || String(st.vals.crop_scope || "region") === "canvas";
     st.canvasActive = () => st.isCanvas() && (kind === "outpaint" || !!st.vals.outpaint);
+    st.angleNow = () => angNorm(resolveAngle(st.vals));
+    st.flipNow = () => String(st.vals.flip_mode || "none");
+    st.orientNow = () => ({ a: st.angleNow(), f: st.flipNow(), ow: st.imgW, oh: st.imgH });
 
     st.isVueMode = () => {
         if (st.lastClassicDraw > 0 && Date.now() - st.lastClassicDraw < 1500) return false;
@@ -1991,13 +2030,50 @@ function attach(node, kind) {
             };
             st.pushCoords();
         }
-        st.refreshMaskBox(true);
     };
 
-    // Oriented working canvas: geometry stays in full oriented pixels, the raster
-    // is capped so the preview never allocates the source resolution.
-    // Ориентированный рабочий холст: геометрия в полных ориентированных пикселях,
-    // растр ограничен, чтобы превью не аллоцировало разрешение исходника.
+    // Strokes are authored in one oriented space; when it changes they are moved
+    // through the raw frame into the new space, so the mask turns with the photo.
+    // Штрихи рисуются в одном ориентированном пространстве; при его смене они
+    // переносятся через сырой кадр в новое, поэтому маска крутится вместе с фото.
+    st.reprojectStrokes = () => {
+        const cur = st.orientNow();
+        if (!st.strokes.length) {
+            st.strokeOrient = cur;
+            return;
+        }
+        const so = st.strokeOrient;
+        if (!so) {
+            st.strokeOrient = cur;
+            return;
+        }
+        if (so.a === cur.a && so.f === cur.f && so.ow === cur.ow && so.oh === cur.oh) return;
+        const rw = st.rawW, rh = st.rawH;
+        if (!rw || !rh || !so.ow || !so.oh || !cur.ow || !cur.oh) {
+            st.strokeOrient = cur;
+            return;
+        }
+        for (const s of st.strokes) {
+            s.p = (s.p || []).map((p) => {
+                const raw = unorientPoint(p[0] * so.ow, p[1] * so.oh,
+                    so.ow, so.oh, rw, rh, so.a, so.f);
+                const o = orientPoint(raw.x, raw.y, rw, rh, cur.ow, cur.oh, cur.a, cur.f);
+                return [o.x / cur.ow, o.y / cur.oh];
+            });
+            s.r = num(s.r, 0.03) * so.ow / Math.max(1, cur.ow);
+        }
+        st.strokeOrient = cur;
+        node.properties.agsoft_strokes = st.strokes;
+        node.properties.agsoft_stroke_orient = cur;
+        st.maskDirty = true;
+        st.dirtyPaint = true;
+        st.exportPaint();
+    };
+
+    // Oriented working canvas: the server now sends the RAW frame, so the rotation
+    // is applied exactly once and an angle of 0 always shows a straight picture.
+    // Ориентированный рабочий холст: сервер теперь отдаёт СЫРОЙ кадр, поэтому
+    // поворот применяется ровно один раз, а угол 0 всегда даёт ровную картинку.
     st.applyOrientation = () => {
         const im = st.rawImg;
         if (!im || !st.rawW || !st.rawH) {
@@ -2007,8 +2083,8 @@ function attach(node, kind) {
             st.draw();
             return;
         }
-        const a = ((resolveAngle(st.vals) % 360) + 360) % 360;
-        const flip = String(st.vals.flip_mode || "none");
+        const a = st.angleNow();
+        const flip = st.flipNow();
         const dims = rotateDims(st.rawW, st.rawH, a);
         st.orientKey = a + "|" + flip + "|" + st.rawW + "x" + st.rawH;
         const work = Math.min(1, PREVIEW_WORK / Math.max(dims.w, dims.h));
@@ -2023,8 +2099,7 @@ function attach(node, kind) {
         g.clearRect(0, 0, cw, ch);
         g.imageSmoothingEnabled = a % 90 !== 0;
         g.imageSmoothingQuality = "high";
-        const fx = flip === "horizontal" ? -1 : 1;
-        const fy = flip === "vertical" ? -1 : 1;
+        const [fx, fy] = flipSign(flip);
         const sw = st.rawW * work;
         const sh = st.rawH * work;
         g.save();
@@ -2035,9 +2110,11 @@ function attach(node, kind) {
         g.restore();
         st.img = c;
         st.setImageSize(dims.w, dims.h);
+        st.reprojectStrokes();
         st.maskDirty = true;
         st.boxKey = "";
         st.tintKey = "";
+        st.alphaKey = "";
         st.refreshMaskBox(true);
         st.updateInfo();
         st.applyLayout();
@@ -2065,15 +2142,96 @@ function attach(node, kind) {
         return c;
     };
 
+    st.pool = (name, w, h) => {
+        if (!st[name]) st[name] = document.createElement("canvas");
+        const c = st[name];
+        if (c.width !== w) c.width = w;
+        if (c.height !== h) c.height = h;
+        const g = c.getContext("2d", { willReadFrequently: true });
+        g.setTransform(1, 0, 0, 1, 0, 0);
+        g.globalCompositeOperation = "source-over";
+        g.globalAlpha = 1;
+        g.clearRect(0, 0, w, h);
+        return [c, g];
+    };
+
+    // One mask layer in ALPHA: painted strokes already are, the server PNG carries
+    // the value in RED and is re-projected when its orientation differs.
+    // Один слой маски в ALPHA: штрихи уже такие, серверный PNG держит значение в
+    // RED и перепроецируется, если его ориентация отличается.
+    st.maskLayer = () => {
+        if (st.strokes.length) return st.maskRaster();
+        const src = st.maskImg;
+        if (!src || !st.imgW || !st.imgH) return null;
+        const so = st.serverOrient;
+        const a = st.angleNow(), f = st.flipNow();
+        const key = [src.src, so.a, so.f, a, f, st.rawW, st.rawH, st.imgW, st.imgH].join("|");
+        if (st.alphaKey === key && st.alphaCanvas) return st.alphaCanvas;
+        const mw = src.naturalWidth, mh = src.naturalHeight;
+        if (!mw || !mh) return null;
+        let work = src;
+        let ww = mw, wh = mh;
+        if ((so.a !== a || so.f !== f) && st.rawW && st.rawH) {
+            const k = Math.min(1, PREVIEW_WORK / Math.max(st.rawW, st.rawH));
+            const rw = Math.max(1, Math.round(st.rawW * k));
+            const rh = Math.max(1, Math.round(st.rawH * k));
+            const [cA, gA] = st.pool("mA", rw, rh);
+            const [sfx, sfy] = flipSign(so.f);
+            gA.imageSmoothingEnabled = so.a % 90 !== 0;
+            gA.save();
+            gA.translate(rw / 2, rh / 2);
+            gA.rotate(so.a * Math.PI / 180);
+            gA.scale(sfx, sfy);
+            gA.drawImage(src, -mw / 2, -mh / 2, mw, mh);
+            gA.restore();
+            const k2 = Math.min(1, PREVIEW_WORK / Math.max(st.imgW, st.imgH));
+            const ow = Math.max(1, Math.round(st.imgW * k2));
+            const oh = Math.max(1, Math.round(st.imgH * k2));
+            const [cB, gB] = st.pool("mB", ow, oh);
+            const [fx, fy] = flipSign(f);
+            gB.imageSmoothingEnabled = a % 90 !== 0;
+            gB.save();
+            gB.translate(ow / 2, oh / 2);
+            gB.scale(fx, fy);
+            gB.rotate(-a * Math.PI / 180);
+            gB.drawImage(cA, -rw / 2, -rh / 2, rw, rh);
+            gB.restore();
+            work = cB;
+            ww = ow;
+            wh = oh;
+        }
+        if (!st.alphaCanvas) st.alphaCanvas = document.createElement("canvas");
+        const out = st.alphaCanvas;
+        if (out.width !== ww) out.width = ww;
+        if (out.height !== wh) out.height = wh;
+        const g = out.getContext("2d", { willReadFrequently: true });
+        g.setTransform(1, 0, 0, 1, 0, 0);
+        g.globalCompositeOperation = "source-over";
+        g.clearRect(0, 0, ww, wh);
+        g.drawImage(work, 0, 0, ww, wh);
+        const data = g.getImageData(0, 0, ww, wh);
+        const px = data.data;
+        for (let i = 0; i < px.length; i += 4) {
+            const v = px[i];
+            px[i] = 255;
+            px[i + 1] = 255;
+            px[i + 2] = 255;
+            px[i + 3] = v;
+        }
+        g.putImageData(data, 0, 0);
+        st.alphaKey = key;
+        return out;
+    };
+
     st.refreshMaskBox = (force) => {
         if (!st.imgW || !st.imgH) return;
         const usePaint = st.strokes.length > 0;
-        const src = usePaint ? st.maskRaster() : st.maskImg;
+        const src = st.maskLayer();
         if (!src) {
             st.maskBox = null;
             return;
         }
-        const key = usePaint ? ("p" + st.maskVersion) : ("m" + st.maskImg.src);
+        const key = usePaint ? ("p" + st.maskVersion) : ("a" + st.alphaKey);
         if (!force && key === st.boxKey) return;
         st.boxKey = key;
         const w = src.width || src.naturalWidth;
@@ -2084,16 +2242,11 @@ function attach(node, kind) {
         const g = probe.getContext("2d", { willReadFrequently: true });
         g.drawImage(src, 0, 0);
         const data = g.getImageData(0, 0, w, h).data;
-        // Painted raster keeps the mask in ALPHA, the server PNG in RED (mode L
-        // becomes opaque RGBA), so the channel must follow the source.
-        // Нарисованный растр держит маску в ALPHA, серверный PNG — в RED (режим L
-        // становится непрозрачным RGBA), поэтому канал зависит от источника.
-        const chan = usePaint ? 3 : 0;
         let minX = w, minY = h, maxX = -1, maxY = -1;
         for (let y = 0; y < h; y += 2) {
             const row = y * w;
             for (let x = 0; x < w; x += 2) {
-                if (data[(row + x) * 4 + chan] > 8) {
+                if (data[(row + x) * 4 + 3] > 8) {
                     if (x < minX) minX = x;
                     if (x > maxX) maxX = x;
                     if (y < minY) minY = y;
@@ -2230,32 +2383,58 @@ function attach(node, kind) {
         st.draw();
     };
 
+    // Freeze what the user already sees into the margins BEFORE releasing the
+    // ratio / typed size, otherwise the canvas collapses and the frame jumps.
+    // Фиксируем уже видимое в отступах ДО снятия пропорции / заданного размера,
+    // иначе холст схлопывается и рамка прыгает.
+    st.freezeGeometry = () => {
+        const p = st.plan();
+        if (!p) return null;
+        const m = st.grid();
+        const g = p.grow;
+        const el = clamp(snapTo(g[0], m), 0, MAX_MARGIN);
+        const er = clamp(snapTo(g[1], m), 0, MAX_MARGIN);
+        const et = clamp(snapTo(g[2], m), 0, MAX_MARGIN);
+        const eb = clamp(snapTo(g[3], m), 0, MAX_MARGIN);
+        st.setMargins(el, er, et, eb);
+        if (String(st.vals.fit_ratio || "off") !== "off") {
+            setWidget(node, "fit_ratio", "off");
+        }
+        st.vals = values(node);
+        return { el, er, et, eb };
+    };
+
     st.snap = (name, ru) => {
-        const m = st.margins();
-        const tx = m.el + m.er;
-        const ty = m.et + m.eb;
+        const box = st.freezeGeometry() || st.margins();
+        const tx = box.el + box.er;
+        const ty = box.et + box.eb;
         if (name === "center") st.setMargins(tx / 2, tx / 2, ty / 2, ty / 2);
-        else if (name === "left") st.setMargins(0, tx, m.et, m.eb);
-        else if (name === "right") st.setMargins(tx, 0, m.et, m.eb);
-        else if (name === "top") st.setMargins(m.el, m.er, 0, ty);
-        else if (name === "bottom") st.setMargins(m.el, m.er, ty, 0);
-        else if (name === "fit W") st.setMargins(0, 0, m.et, m.eb);
-        else if (name === "fit H") st.setMargins(m.el, m.er, 0, 0);
+        else if (name === "left") st.setMargins(0, tx, box.et, box.eb);
+        else if (name === "right") st.setMargins(tx, 0, box.et, box.eb);
+        else if (name === "top") st.setMargins(box.el, box.er, 0, ty);
+        else if (name === "bottom") st.setMargins(box.el, box.er, ty, 0);
+        else if (name === "fit W") st.setMargins(0, 0, box.et, box.eb);
+        else if (name === "fit H") st.setMargins(box.el, box.er, 0, 0);
         st.flash("Привязка: " + (ru || name));
     };
 
     // An anchor only acts on a typed size; with sizes at 0 the chip seeds them
-    // from the current canvas, so one click visibly repositions the picture.
+    // from the frozen canvas, so the ratio cannot pad a second time.
     // Якорь действует только на заданный размер; при нулях кнопка заполняет размеры
-    // текущим холстом, поэтому один клик заметно переставляет картинку.
+    // зафиксированным холстом, поэтому пропорция не добивает второй раз.
     st.setAnchor = (name) => {
         const hadW = num(st.vals.canvas_width, 0) > 0;
         const hadH = num(st.vals.canvas_height, 0) > 0;
-        const p = st.plan();
-        setWidget(node, "anchor", name);
-        if (p && !hadW && !hadH) {
-            setWidget(node, "canvas_width", p.cw);
-            setWidget(node, "canvas_height", p.ch);
+        if (!hadW && !hadH) {
+            const p0 = st.plan();
+            st.freezeGeometry();
+            setWidget(node, "anchor", name);
+            if (p0) {
+                setWidget(node, "canvas_width", p0.cw);
+                setWidget(node, "canvas_height", p0.ch);
+            }
+        } else {
+            setWidget(node, "anchor", name);
         }
         st.vals = values(node);
         const chip = ANCHOR_CHIPS.find((a) => a[0] === name);
@@ -2273,6 +2452,14 @@ function attach(node, kind) {
         st.updateInfo();
         st.draw();
         st.flash("Холст равен картинке");
+    };
+
+    st.setRotation = (a, note) => {
+        setWidget(node, "rotation_preset", "none");
+        setWidget(node, "angle_degrees", Math.round(angNorm(a)));
+        st.vals = values(node);
+        st.applyOrientation();
+        if (note) st.flash(note);
     };
 
     st.tinted = (src, key) => {
@@ -2326,6 +2513,46 @@ function attach(node, kind) {
         ctx.textBaseline = "alphabetic";
     };
 
+    // Rotate handle: a stem above the picture plus a knob, clamped into the stage.
+    // Ручка поворота: ножка над картинкой и knob, ограниченные сценой.
+    st.rotHandle = () => {
+        const d = st.disp;
+        if (!d || !d.plan || !st.imgW || !st.imgH) return null;
+        const p = d.plan;
+        const cx = d.dx + (p.ox + st.imgW / 2) * d.scale;
+        const cy = d.dy + (p.oy + st.imgH / 2) * d.scale;
+        const topY = d.dy + p.oy * d.scale;
+        const hy = Math.max(11, topY - ROT_OFF);
+        return { x: cx, y: hy, cx, cy, topY };
+    };
+
+    st.drawRotHandle = () => {
+        const h = st.rotHandle();
+        if (!h) return;
+        const active = drag.st === st && drag.kind === "rotate";
+        ctx.save();
+        ctx.strokeStyle = active ? "#ffd166" : "#7fd4ff";
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(h.x, h.topY);
+        ctx.lineTo(h.x, h.y);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(h.x, h.y, 7, 0, TAU);
+        ctx.fillStyle = active ? "#ffd166" : "#31506e";
+        ctx.fill();
+        ctx.strokeStyle = active ? "#ffffff" : "#7fd4ff";
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(h.x, h.y, 3.4, -0.4, Math.PI * 1.25);
+        ctx.strokeStyle = active ? "#2b2b2b" : "#e8f2ff";
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+        ctx.restore();
+        if (active) st.badge(st.angleNow() + "°", h.x, Math.max(11, h.y - 18), "#ffd166");
+    };
+
     st.draw = () => {
         if (!ctx || !cv.width || !cv.height) return;
         const w = Math.max(1, stage.clientWidth || cv.width);
@@ -2374,9 +2601,9 @@ function attach(node, kind) {
                 ctx.fillRect(ix + r.x * scale, iy + r.y * scale, r.w * scale, r.h * scale);
             } else {
                 const usePaint = st.strokes.length > 0;
-                const layer = usePaint ? st.maskRaster() : st.maskImg;
+                const layer = st.maskLayer();
                 if (layer) {
-                    const key = usePaint ? ("p" + st.maskVersion) : ("m" + st.maskImg.src);
+                    const key = usePaint ? ("p" + st.maskVersion) : ("a" + st.alphaKey);
                     const tint = st.tinted(layer, key);
                     if (mode === "frame" && st.rect.w > 0 && !plan.canvasScope) {
                         ctx.save();
@@ -2426,15 +2653,15 @@ function attach(node, kind) {
         } else {
             const b = plan.box;
             const bx = dx + b[1] * scale, by = dy + b[0] * scale;
-            const bw = (b[3] - b[1]) * scale, bh = (b[2] - b[0]) * scale;
+            const bw = plan.aw * scale, bh = plan.ah * scale;
             ctx.strokeStyle = "#4ade80";
             ctx.lineWidth = 1.5;
             ctx.setLineDash([6, 4]);
             ctx.strokeRect(bx, by, bw, bh);
             ctx.setLineDash([]);
-            ctx.fillStyle = "#4ade80";
-            ctx.font = "bold 11px system-ui";
-            ctx.fillText("кадр " + plan.aw + "×" + plan.ah, bx + 5, by + 13);
+            // The badge reads the ALIGNED size, the same number as the status line.
+            // Бейдж читает ВЫРОВНЕННЫЙ размер — то же число, что в строке статуса.
+            st.badge("кадр " + plan.aw + "×" + plan.ah, bx + bw / 2, by + 13, "#4ade80");
             if (mode === "frame") {
                 const r = st.marquee || (st.rect.w > 0 ? st.rect : null);
                 if (r) {
@@ -2460,15 +2687,15 @@ function attach(node, kind) {
                 }
             }
         }
+        if (!st.painting) st.drawRotHandle();
         ctx.fillStyle = "rgba(10,14,18,0.7)";
-        ctx.fillRect(4, h - 20, 118, 16);
+        ctx.fillRect(4, h - 20, 126, 16);
         ctx.fillStyle = "#8fa3ad";
         ctx.font = "600 10px system-ui";
-        const angle = ((resolveAngle(st.vals) % 360) + 360) % 360;
-        const flip = String(st.vals.flip_mode || "none");
+        const flip = st.flipNow();
         const flipMark = flip === "horizontal" ? " ↔" : (flip === "vertical" ? " ↕" : "");
         ctx.fillText(Math.round(st.view.zoom * 100) + "% · шаг " + plan.mult
-            + " · " + angle + "°" + flipMark, 10, h - 8);
+            + " · " + st.angleNow() + "°" + flipMark, 10, h - 8);
         if (st.painting && st.cursor) st.drawBrushRing(scale);
         st.setCursorStyle();
     };
@@ -2559,16 +2786,20 @@ function attach(node, kind) {
         if (!d || !d.plan) return null;
         const p = st.local(clientX, clientY);
         if (!p) return null;
+        const rh = st.rotHandle();
+        if (rh && Math.hypot(p.x - rh.x, p.y - rh.y) <= HANDLE_T) {
+            return { kind: "rotate", target: "rotate" };
+        }
         const names = ["nw", "n", "ne", "e", "se", "s", "sw", "w"];
-        const probe = (rx, ry, rw, rh, target) => {
-            const pts = st.handlePoints(rx, ry, rw, rh);
+        const probe = (rx, ry, rw, rh2, target) => {
+            const pts = st.handlePoints(rx, ry, rw, rh2);
             let best = null, bd = HANDLE_T;
             for (let i = 0; i < pts.length; i++) {
                 const dist = Math.hypot(p.x - pts[i][0], p.y - pts[i][1]);
                 if (dist <= bd) { bd = dist; best = names[i]; }
             }
             if (best) return { kind: best, target };
-            if (p.x >= rx && p.x <= rx + rw && p.y >= ry && p.y <= ry + rh) {
+            if (p.x >= rx && p.x <= rx + rw && p.y >= ry && p.y <= ry + rh2) {
                 return { kind: "move", target };
             }
             return null;
@@ -2637,6 +2868,18 @@ function attach(node, kind) {
         st.flash("Режим: mask");
     };
 
+    st.resetAll = () => {
+        st.rect = { x: 0, y: 0, w: 0, h: 0 };
+        setWidget(node, "region_mode", "mask");
+        setWidget(node, "rotation_preset", "none");
+        setWidget(node, "angle_degrees", 0);
+        setWidget(node, "flip_mode", "none");
+        st.vals = values(node);
+        st.pushCoords();
+        st.applyOrientation();
+        st.flash("Сброс: поворот 0°, отражение выкл, режим mask");
+    };
+
     st.fitToMask = () => {
         st.refreshMaskBox(true);
         const b = st.maskBox;
@@ -2690,9 +2933,12 @@ function attach(node, kind) {
     };
 
     st.saveStrokes = () => {
+        st.strokeOrient = st.orientNow();
         node.properties.agsoft_strokes = st.strokes;
+        node.properties.agsoft_stroke_orient = st.strokeOrient;
         st.maskDirty = true;
         st.boxKey = "";
+        st.alphaKey = "";
         st.dirtyPaint = true;
         st.refreshMaskBox(true);
         st.exportPaint();
@@ -2701,6 +2947,7 @@ function attach(node, kind) {
     };
 
     st.beginStroke = (m, erase) => {
+        if (!st.strokeOrient) st.strokeOrient = st.orientNow();
         st.stroke = { m: erase ? -1 : 1, r: st.brush, s: st.soft, p: [[m.x / st.imgW, m.y / st.imgH]] };
         st.strokes.push(st.stroke);
         st.maskDirty = true;
@@ -2726,15 +2973,16 @@ function attach(node, kind) {
         else if (st.waiting) text = "⏸ Пауза: настройте область и нажмите ▶";
         else if (kind === "stitch" && !st.after) text = "Запустите граф для сравнения «до / после» · ? справка";
         else if (!st.img) text = "🖼 Выберите файл · перетащите на ноду · ? справка";
+        else if (drag.st === st && drag.kind === "rotate") text = "↻ Поворот: Shift = 15°, Alt = без магнита";
         else if (st.dirtyPaint) text = "✏ Маска изменена — нажмите Queue";
         else if (st.painting) text = st.erase
             ? "🧽 Ластик · SOFT задаёт мягкость · ↶ отмена"
             : "🖌 Кольцо — это кисть · правая кнопка стирает · ↶ отмена";
         else if (st.canvasActive()) {
-            text = "🖱 Тяните синюю рамку холста, шаг сетки " + st.grid() + " · ? справка";
+            text = "🖱 Рамка холста · ручка сверху = поворот · шаг " + st.grid() + " · ? справка";
         } else if (canvasScope) text = "🖼 Режим canvas: включите outpaint, чтобы расширить холст";
-        else if (mode === "frame") text = "🖱 Голубая рамка: грани меняют размер, середина двигает · ? справка";
-        else text = "🖱 Режим mask: кадр задаётся отступом · C — режим холста";
+        else if (mode === "frame") text = "🖱 Голубая рамка · ручка сверху = поворот · ? справка";
+        else text = "🖱 Режим mask · ручка сверху = поворот · C — режим холста";
         st.status.textContent = text;
         st.status.title = text;
         st.empty.textContent = kind === "stitch"
@@ -2811,8 +3059,8 @@ function attach(node, kind) {
             const dx = e.key === "ArrowLeft" ? -step : (e.key === "ArrowRight" ? step : 0);
             const dy = e.key === "ArrowUp" ? -step : (e.key === "ArrowDown" ? step : 0);
             if (st.canvasActive()) {
-                const m = st.margins();
-                st.setMargins(m.el - dx, m.er + dx, m.et - dy, m.eb + dy);
+                const box = st.freezeGeometry() || st.margins();
+                st.setMargins(box.el - dx, box.er + dx, box.et - dy, box.eb + dy);
                 return true;
             }
             if (frameMode) {
@@ -2824,7 +3072,7 @@ function attach(node, kind) {
         if (kind === "crop") {
             if (k === "f" || k === "а") { st.fitToMask(); return true; }
             if (k === "g" || k === "п") { st.frameFromCrop(); return true; }
-            if (k === "r" || k === "к") { st.toMaskMode(); return true; }
+            if (k === "r" || k === "к") { st.resetAll(); return true; }
             if (k === "c" || k === "с") {
                 setWidget(node, "crop_scope", canvasScope ? "region" : "canvas");
                 st.vals = values(node);
@@ -2837,7 +3085,7 @@ function attach(node, kind) {
         if (k === "b" || k === "и") { st.togglePaint(); return true; }
         if (k === "t" || k === "е") { openThumbs(node); return true; }
         if (k === "h" || k === "р") {
-            const cur = String(st.vals.flip_mode || "none");
+            const cur = st.flipNow();
             const next = cur === "none" ? "horizontal" : (cur === "horizontal" ? "vertical" : "none");
             setWidget(node, "flip_mode", next);
             st.vals = values(node);
@@ -2846,14 +3094,12 @@ function attach(node, kind) {
             return true;
         }
         if (k === "q" || k === "й") {
-            const a = ((resolveAngle(st.vals) % 360) + 360) % 360;
-            setWidget(node, "rotation_preset", "none");
-            setWidget(node, "angle_degrees", (a + 90) % 360);
-            st.vals = values(node);
-            st.applyOrientation();
-            st.flash("Поворот: " + ((a + 90) % 360) + "°");
+            const next = angNorm(st.angleNow() + 90);
+            st.setRotation(next, "Поворот: " + next + "°");
             return true;
         }
+        if (e.key === ",") { st.setRotation(st.angleNow() - 1); return true; }
+        if (e.key === ".") { st.setRotation(st.angleNow() + 1); return true; }
         if (k === "m" || k === "ь") {
             st.overlay = !st.overlay;
             node.properties.agsoft_overlay = st.overlay;
@@ -2877,6 +3123,7 @@ function attach(node, kind) {
             drag.st = null;
             drag.kind = "";
             drag.target = "";
+            drag.rot = null;
             st.dragEnd(k, e);
             return;
         }
@@ -2898,6 +3145,27 @@ function attach(node, kind) {
             st.view.px = drag.pan.px + (p.x - drag.sx);
             st.view.py = drag.pan.py + (p.y - drag.sy);
             st.draw();
+            return;
+        }
+        if (drag.kind === "rotate") {
+            const p = st.local(e.clientX, e.clientY);
+            const h = st.rotHandle();
+            if (!p || !h || !drag.rot) return;
+            const t = Math.atan2(p.y - h.cy, p.x - h.cx);
+            const delta = (t - drag.rot.t0) * 180 / Math.PI;
+            let a = angNorm(drag.rot.a0 - delta);
+            if (e.shiftKey) {
+                a = angNorm(Math.round(a / ROT_SHIFT) * ROT_SHIFT);
+            } else {
+                a = angNorm(Math.round(a));
+                if (!e.altKey) {
+                    const near = angNorm(Math.round(a / 90) * 90);
+                    if (angGap(a, near) <= ROT_MAGNET) a = near;
+                }
+            }
+            if (a !== st.angleNow() || String(st.vals.rotation_preset || "none") !== "none") {
+                st.setRotation(a);
+            }
             return;
         }
         const m = st.toImage(e.clientX, e.clientY);
@@ -2956,6 +3224,13 @@ function attach(node, kind) {
             st.saveStrokes();
             return;
         }
+        if (kindName === "rotate") {
+            st.flash("Поворот: " + st.angleNow() + "°");
+            st.pushCoords();
+            st.updateInfo();
+            st.draw();
+            return;
+        }
         if (kindName === "marquee") {
             const q = st.marquee;
             st.marquee = null;
@@ -3000,26 +3275,41 @@ function attach(node, kind) {
         }
         if (e.button !== 0 || !st.disp) return;
         const hit = st.hitTest(e.clientX, e.clientY);
+        if (hit && hit.kind === "rotate") {
+            const p = st.local(e.clientX, e.clientY);
+            const h = st.rotHandle();
+            if (!p || !h) return;
+            drag.st = st;
+            drag.kind = "rotate";
+            drag.target = "rotate";
+            drag.rot = { a0: st.angleNow(), t0: Math.atan2(p.y - h.cy, p.x - h.cx) };
+            stage.style.cursor = "grabbing";
+            st.updateInfo();
+            st.draw();
+            e.preventDefault();
+            return;
+        }
         if (st.isCanvas()) {
             if (!st.canvasActive()) {
                 st.flash("Включите outpaint");
                 return;
             }
             if (!hit) return;
-            // A fixed ratio would fight the mouse, so a manual drag releases it.
-            // Заданное соотношение спорило бы с мышью — перетаскивание его снимает.
-            if (String(st.vals.fit_ratio || "off") !== "off") {
-                setWidget(node, "fit_ratio", "off");
-                st.vals = values(node);
-                st.flash("Пропорции сняты на время правки мышью");
-            }
+            // Freeze the visible geometry first, then release the ratio: the frame
+            // keeps its size and the mouse takes over without a jump.
+            // Сначала фиксируем видимую геометрию, потом снимаем пропорцию: рамка
+            // сохраняет размер, и мышь接管 без скачка.
+            const frozen = st.freezeGeometry();
+            const hadRatio = String(values(node).fit_ratio || "off") !== "off";
             drag.st = st;
             drag.kind = hit.kind;
             drag.target = "canvas";
-            drag.box = st.margins();
-            drag.sx = m.x;
-            drag.sy = m.y;
+            drag.box = frozen || st.margins();
+            const m2 = st.toImage(e.clientX, e.clientY) || m;
+            drag.sx = m2.x;
+            drag.sy = m2.y;
             stage.style.cursor = CURSORS[hit.kind] || "crosshair";
+            if (hadRatio) st.flash("Пропорции зафиксированы в отступах");
             e.preventDefault();
             return;
         }
@@ -3079,7 +3369,7 @@ function attach(node, kind) {
     if (bGo) bGo.addEventListener("click", () => st.resume());
     if (bFit) bFit.addEventListener("click", () => (kind === "crop" ? st.fitToMask() : st.fitCanvas()));
     if (bFrame) bFrame.addEventListener("click", () => st.frameFromCrop());
-    if (bReset) bReset.addEventListener("click", () => st.toMaskMode());
+    if (bReset) bReset.addEventListener("click", () => st.resetAll());
     if (bPaint) bPaint.addEventListener("click", () => st.togglePaint());
     if (bThumbs) bThumbs.addEventListener("click", () => openThumbs(node));
     if (bErase) bErase.addEventListener("click", () => {
@@ -3127,6 +3417,10 @@ function attach(node, kind) {
         getFileInput((file) => uploadToNode(node, file)).click();
     });
 
+    // Every load is RAW now: the server publishes the unoriented frame, so the
+    // rotation is applied exactly once in applyOrientation.
+    // Все загрузки теперь СЫРЫЕ: сервер публикует неориентированный кадр, поэтому
+    // поворот применяется ровно один раз в applyOrientation.
     st.loadImage = (url, realW, realH) => {
         const seq = ++st.loadSeq;
         const im = new Image();
@@ -3158,11 +3452,12 @@ function attach(node, kind) {
             st.maskImg = im;
             st.tintKey = "";
             st.boxKey = "";
+            st.alphaKey = "";
             st.refreshMaskBox(true);
             st.updateInfo();
             st.draw();
         };
-        im.onerror = () => { st.maskImg = null; };
+        im.onerror = () => { st.maskImg = null; st.alphaKey = ""; };
         im.src = url;
     };
 
@@ -3246,6 +3541,10 @@ function attach(node, kind) {
                 }
                 if (String(data.source || "") !== st.sourceKey()) return;
                 st.maskSrc = String(data.mask_src || "none");
+                st.serverOrient = {
+                    a: angNorm(num(data.angle, 0)),
+                    f: String(data.flip || "none"),
+                };
                 if (data.stamp !== st.stamp) {
                     st.stamp = data.stamp;
                     st.loadImage(api.apiURL(data.image), data.w, data.h);
@@ -3395,12 +3694,8 @@ function attach(node, kind) {
         if (sig === st.lastSig) return;
         st.lastSig = sig;
         if (kind !== "stitch") {
-            const a = ((resolveAngle(st.vals) % 360) + 360) % 360;
-            const okey = a + "|" + String(st.vals.flip_mode || "none")
-                + "|" + st.rawW + "x" + st.rawH;
-            if (st.rawImg && okey !== st.orientKey) {
-                st.applyOrientation();
-            }
+            const okey = st.angleNow() + "|" + st.flipNow() + "|" + st.rawW + "x" + st.rawH;
+            if (st.rawImg && okey !== st.orientKey) st.applyOrientation();
         }
         st.updateInfo();
         st.draw();
@@ -3549,8 +3844,10 @@ function attach(node, kind) {
         st.overlay = props.agsoft_overlay === undefined ? (kind !== "outpaint") : !!props.agsoft_overlay;
         st.painting = !!props.agsoft_painting;
         st.strokes = Array.isArray(props.agsoft_strokes) ? props.agsoft_strokes : [];
+        st.strokeOrient = props.agsoft_stroke_orient || null;
         st.maskDirty = true;
         st.boxKey = "";
+        st.alphaKey = "";
         st.lastSig = "";
         st.lastSrcKey = "";
         st.stamp = 0;
@@ -3604,6 +3901,7 @@ function attach(node, kind) {
                 drag.st = null;
                 drag.kind = "";
                 drag.target = "";
+                drag.rot = null;
             }
         }, "drag");
         safe(() => { if (thumbDialog && thumbDialog.node === node) closeThumbs(); }, "picker");
