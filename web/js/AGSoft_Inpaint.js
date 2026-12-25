@@ -6,34 +6,42 @@
 // JS-расширение для 🖼️✂️AGSoft Inpaint Crop, 🖼️↔️AGSoft Outpaint,
 // 🖼️🧵AGSoft Inpaint Stitch.
 //
-// ⚡ Own image source: the image input is optional. Upload / drop feeds the node's
-//   own image_name combo when no Load Image is connected, so the node runs alone.
-//   Свой источник: вход image опционален. Загрузка / дроп пишет в комбо image_name
-//   самой ноды, когда Load Image не подключён — нода работает самостоятельно.
-// ⚡ Mask highlight is a viewing aid: it never covers the new canvas margins and
-//   is OFF by default in Outpaint; while the brush is active it turns on itself.
-//   Подсветка маски — помощь при просмотре: не закрывает новые поля холста и в
-//   Outpaint выключена по умолчанию; на время работы кисти включается сама.
-// ⚡ Outpaint panel: typed canvas size with an anchor, or drag the blue frame;
-//   dragging writes the margins and releases the typed size, so mouse wins.
-//   Панель Outpaint: заданный размер холста с якорем либо перетаскивание синей
-//   рамки; драг пишет отступы и снимает заданный размер, поэтому мышь важнее.
-// ⚡ One grid multiple_of 1..256 (default 8) for parameter arrows and frame handles.
-//   Единая сетка multiple_of 1..256 (по умолчанию 8) для стрелок и ручек рамки.
-// ⚡ Pointer coordinates are normalized from the scaled client rect into the
-//   stage content box, so graph zoom never offsets handles or the divider.
-//   Координаты указателя нормируются из масштабированного rect в контент сцены,
-//   поэтому масштаб графа не смещает ручки и разделитель.
-// ⚡ One raster is drawn and uploaded; the painted mask enters the server cache key.
-//   Один растр рисуется и отправляется; маска входит в серверный ключ кэша.
+// ⚡ Help "?" lives in the node header in BOTH renderers: a canvas badge in
+//   Classic, and a real DOM button injected next to the title in Nodes 2.0,
+//   where canvas hooks are never called and a painted badge cannot exist.
+//   Справка «?» живёт в заголовке в ОБОИХ рендерерах: канвас-бейдж в Classic и
+//   настоящая DOM-кнопка рядом с названием в Nodes 2.0, где canvas-хуки не
+//   вызываются и нарисованный бейдж существовать не может.
+// ⚡ The native upload row (image_upload) is never auto-hidden; a fallback row
+//   is created when the frontend does not provide one, and after an upload
+//   custom_path is cleared so the chosen file really becomes the source.
+//   Нативный ряд загрузки (image_upload) не скрывается; если фронтенд его не
+//   создал, создаётся свой, а после загрузки custom_path очищается, чтобы
+//   выбранный файл действительно стал источником.
+// ⚡ Rotate + flip mirror the server: the preview is built in the oriented space,
+//   so the frame, the badges and the brush all agree with the Python pipeline.
+//   Поворот и отражение зеркалят сервер: превью строится в ориентированном
+//   пространстве, поэтому рамка, бейджи и кисть совпадают с пайплайном Python.
+// ⚡ Thumbnail picker: input / output folders, subfolders, search, virtual grid,
+//   arrows + Enter. Picking from output copies the file into input first.
+//   Окно эскизов: папки input / output, подпапки, поиск, виртуальная сетка,
+//   стрелки + Enter. Выбор из output сначала копирует файл в input.
+// ⚡ custom_path gets a real preview right away; drop accepts files, /view links,
+//   file:// paths and http(s) links, and the link wins over the re-encoded copy.
+//   custom_path сразу получает превью; дроп принимает файлы, ссылки /view,
+//   пути file:// и ссылки http(s), причём ссылка важнее пережатой копии.
+// ⚡ The panel never overflows the node: when the space left is smaller than the
+//   minimum, the node grows instead of pushing the status lines outside.
+//   Панель не выезжает за ноду: если места меньше минимума, нода дорастает,
+//   а не выталкивает строки статуса наружу.
 //
 // Author: AGSoft
-// Date: 23.12.2026
+// Date: 25.12.2026
 // ==============================================================================
 import { app } from "../../../scripts/app.js";
 import { api } from "../../../scripts/api.js";
 
-console.log("[AGSoft Inpaint] JS extension loaded v12.23r4 (optional image input + own file source)");
+console.log("[AGSoft Inpaint] JS extension loaded v12.25r2 (header help in Nodes 2.0 + native upload row)");
 
 const CROP_CLASS = "AGSoft_Inpaint_Crop";
 const OUTPAINT_CLASS = "AGSoft_Outpaint";
@@ -48,12 +56,14 @@ const SIZE_H = 16;
 const MIN_STAGE_H = 96;
 const MIN_PANEL_H = PAD * 2 + BAR_H + GAP + MIN_STAGE_H + GAP + STATUS_H + SIZE_H;
 const VUE_MIN_H = PAD * 2 + BAR_H + GAP + 44 + GAP + STATUS_H + SIZE_H;
+const BOTTOM_GAP = 18;
 const MIN_NODE_W = 340;
 const INITIAL_EXTRA = 300;
 const MAX_EXTRA = 1600;
 const MAX_CANVAS_SIDE = 4096;
 const MAX_CANVAS_TARGET = 16384;
 const MAX_MODEL_SIDE = 8192;
+const PREVIEW_WORK = 1400;
 const PAINT_RES = 1600;
 const BRUSH_PASSES = 12;
 const HANDLE_T = 13;
@@ -63,8 +73,24 @@ const Y_OFF = -9999;
 const TAU = Math.PI * 2;
 const RESTORE_TICKS = [0, 60, 180, 420];
 const RESTORE_LOCK_MS = 1200;
+const PATH_DEBOUNCE_MS = 450;
+const DROP_GUARD_MS = 600;
+const PICKER_GUARD_MS = 400;
+const CLICK_GUARD_MS = 220;
+const SEARCH_DEBOUNCE_MS = 120;
+const HEADER_RETRY_MS = 1500;
+const THUMB_GAP = 8;
+const THUMB_OVERSCAN = 2;
+const COMBO_ZONE = 30;
+const IMAGE_EXT_RE = /\.(png|jpe?g|jfif|webp|gif|bmp|tiff?|ico|avif)$/i;
 const MARGIN_WIDGETS = ["extend_left", "extend_right", "extend_top", "extend_bottom"];
 const CANVAS_WIDGETS = ["canvas_width", "canvas_height"];
+const STEP_SKIP = ["angle_degrees"];
+const UPLOAD_LABEL = "choose file to upload";
+const TITLE_SEL = [
+    "[data-testid='node-title']", ".lg-node-title", ".node-title",
+    ".lg-node-name", ".node-name", "[class*='node-title']",
+];
 const RATIOS = {
     "1:1": [1, 1], "3:2": [3, 2], "2:3": [2, 3], "4:3": [4, 3], "3:4": [3, 4],
     "16:9": [16, 9], "9:16": [9, 16], "21:9": [21, 9], "9:21": [9, 21],
@@ -115,6 +141,7 @@ let helpData = null;
 let helpLang = "both";
 let fileInput = null;
 let strokeLayer = null;
+let thumbDialog = null;
 
 function safe(fn, label) {
     try {
@@ -143,6 +170,14 @@ function normHex(text) {
     let s = String(text || "").trim().replace(/^#/, "").toLowerCase();
     if (s.length === 3) s = s.split("").map((c) => c + c).join("");
     return /^[0-9a-f]{6}$/.test(s) ? "#" + s : null;
+}
+
+// Emoji and separators differ between the LiteGraph title and the Vue header,
+// so titles are compared as letters and digits only.
+// Эмодзи и разделители в заголовке LiteGraph и Vue различаются, поэтому
+// названия сравниваются только по буквам и цифрам.
+function titleKey(text) {
+    return String(text || "").replace(/[^\p{L}\p{N}]+/gu, "").toLowerCase();
 }
 
 // Screen px -> element content px. The DOM widget is scaled by the graph zoom,
@@ -213,6 +248,35 @@ function modelSize(aw, ah, mult, v, square) {
     return [Math.max(1, Math.min(mw, MAX_MODEL_SIDE)), Math.max(1, Math.min(mh, MAX_MODEL_SIDE))];
 }
 
+// Orientation mirrors _resolve_angle / _rotate_frames: a preset overrides the
+// numeric angle, right angles permute pixels, other angles expand the frame.
+// Ориентация зеркалит _resolve_angle / _rotate_frames: пресет перебивает числовой
+// угол, прямые углы переставляют пиксели, остальные расширяют кадр.
+function resolveAngle(v) {
+    const preset = String(v.rotation_preset || "none");
+    if (preset !== "none") return num(preset, 0);
+    return num(v.angle_degrees, 0);
+}
+
+function rotationFactors(angle) {
+    const rad = (((num(angle, 0) % 360) + 360) % 360) * Math.PI / 180;
+    const c = Math.abs(Math.cos(rad));
+    const s = Math.abs(Math.sin(rad));
+    return { cos: c < 1e-9 ? 0 : c, sin: s < 1e-9 ? 0 : s };
+}
+
+function rotateDims(w, h, angle) {
+    const a = ((num(angle, 0) % 360) + 360) % 360;
+    if (!a) return { w: Math.max(1, w), h: Math.max(1, h) };
+    if (a === 90 || a === 270) return { w: Math.max(1, h), h: Math.max(1, w) };
+    if (a === 180) return { w: Math.max(1, w), h: Math.max(1, h) };
+    const f = rotationFactors(a);
+    return {
+        w: Math.max(1, Math.ceil(w * f.cos + h * f.sin - 1e-9)),
+        h: Math.max(1, Math.ceil(w * f.sin + h * f.cos - 1e-9)),
+    };
+}
+
 function injectStyles() {
     if (stylesDone) return;
     stylesDone = true;
@@ -222,6 +286,10 @@ function injectStyles() {
  flex-direction:column;gap:${GAP}px;overflow:hidden;background:#1b1b1b;border-radius:6px;
  font:12px/1.3 system-ui,sans-serif;color:#ccc;user-select:none;-webkit-user-select:none;}
 .agi-panel *{box-sizing:border-box;}
+.agi-hdr-help{flex:0 0 auto;width:18px;height:18px;margin:0 4px;padding:0;cursor:pointer;
+ border-radius:5px;border:1px solid #4a7fb5;background:#31506e;color:#e8f2ff;
+ font:700 11px/1 system-ui,sans-serif;display:inline-flex;align-items:center;justify-content:center;}
+.agi-hdr-help:hover{background:#3b6287;border-color:#7fd4ff;color:#fff;}
 .agi-bar{flex:0 0 ${BAR_H}px;height:${BAR_H}px;display:flex;gap:4px;align-items:stretch;
  min-width:0;overflow:hidden;}
 .agi-bar.agi-paint{display:none;}
@@ -313,6 +381,47 @@ function injectStyles() {
 .agi-help-body h3{margin:16px 0 6px;font:700 13px system-ui;color:#7fd4ff;}
 .agi-help-body p{margin:0 0 8px;}
 .agi-help-body p.agi-ru{color:#b9c4cc;}
+.agi-th{position:fixed;inset:0;z-index:10001;display:flex;align-items:center;justify-content:center;
+ background:rgba(0,0,0,.62);font:12px/1.4 system-ui,sans-serif;color:#ccc;}
+.agi-th-box{display:flex;flex-direction:column;gap:10px;width:min(1100px,94vw);height:min(780px,90vh);
+ padding:12px;box-sizing:border-box;border-radius:10px;background:#1b1b1b;border:1px solid #3a4048;
+ box-shadow:0 18px 60px rgba(0,0,0,.6);}
+.agi-th-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;}
+.agi-th-foot{display:flex;align-items:center;gap:8px;flex-wrap:wrap;}
+.agi-th-title{font:700 13px system-ui,sans-serif;color:#e6ebf5;}
+.agi-th-grow{flex:1 1 auto;}
+.agi-th-note{margin-left:auto;font:11px system-ui,sans-serif;color:#8fa3ad;}
+.agi-th-field{height:28px;padding:0 8px;box-sizing:border-box;border-radius:5px;color:#dfe6f2;
+ background:#141414;border:1px solid #3d444c;font:12px system-ui,sans-serif;outline:none;}
+.agi-th-field:focus{border-color:#4a7fb5;}
+.agi-th-search{width:190px;}
+.agi-th-size{width:120px;padding:0;accent-color:#7fd4ff;background:transparent;border:none;}
+.agi-th-tab{height:28px;padding:0 14px;cursor:pointer;border-radius:5px;font:600 12px system-ui,sans-serif;
+ color:#c8d2da;background:#2c3138;border:1px solid #3d444c;}
+.agi-th-tab:hover{background:#3a424c;border-color:#5a646e;}
+.agi-th-tab.agi-on{color:#fff;background:#31506e;border-color:#4a7fb5;}
+.agi-th-icon{flex:0 0 28px;height:28px;padding:0;cursor:pointer;border-radius:5px;font:13px system-ui;
+ color:#eee;background:#3a3a3a;border:1px solid #444;}
+.agi-th-icon:hover{background:#4a4a4a;border-color:#7fd4ff;color:#7fd4ff;}
+.agi-th-view{position:relative;flex:1 1 auto;min-height:0;overflow:auto;border-radius:8px;
+ background:#101215;border:1px solid #2a2f36;contain:strict;scrollbar-width:thin;
+ scrollbar-color:#3d6b7d #101215;}
+.agi-th-view::-webkit-scrollbar{width:10px;height:10px;}
+.agi-th-view::-webkit-scrollbar-track{background:#101215;}
+.agi-th-view::-webkit-scrollbar-thumb{background:#3d6b7d;border-radius:5px;border:2px solid #101215;}
+.agi-th-view::-webkit-scrollbar-thumb:hover{background:#7fd4ff;}
+.agi-th-sizer{position:relative;width:100%;}
+.agi-th-card{position:absolute;box-sizing:border-box;overflow:hidden;cursor:pointer;border-radius:7px;
+ background:#15151b;border:1px solid #2a2f36;}
+.agi-th-card img{display:block;width:100%;height:100%;object-fit:contain;background:#0b0b0f;}
+.agi-th-card:hover{border-color:#7fd4ff;}
+.agi-th-card.agi-sel{border-color:#7fd4ff;box-shadow:inset 0 0 0 2px #7fd4ff;}
+.agi-th-card.agi-cur{border-color:#ffd166;box-shadow:inset 0 0 0 2px #ffd166;}
+.agi-th-name{position:absolute;left:0;right:0;bottom:0;padding:3px 5px;font:10px/1.2 system-ui,sans-serif;
+ color:#dfe6f2;background:linear-gradient(transparent,rgba(0,0,0,.82));white-space:nowrap;overflow:hidden;
+ text-overflow:ellipsis;pointer-events:none;}
+.agi-th-empty{position:absolute;left:0;right:0;top:20px;text-align:center;font:12px system-ui,sans-serif;
+ color:#8fa3ad;pointer-events:none;}
 `;
     document.head.appendChild(st);
 }
@@ -321,7 +430,7 @@ function getFileInput(onPick) {
     if (!fileInput) {
         fileInput = document.createElement("input");
         fileInput.type = "file";
-        fileInput.accept = "image/png,image/jpeg,image/webp,image/bmp";
+        fileInput.accept = "image/png,image/jpeg,image/webp,image/bmp,image/tiff,image/gif";
         fileInput.style.display = "none";
         document.body.appendChild(fileInput);
         fileInput.onchange = (ev) => {
@@ -436,94 +545,87 @@ function closeHelp() {
     if (helpEl) helpEl.classList.remove("agi-open");
 }
 
-function insideRect(r, x, y) {
-    return !!r && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+// ==============================================================================
+// HEADER HELP / СПРАВКА В ЗАГОЛОВКЕ
+// ==============================================================================
+// Nodes 2.0 renders the node as DOM and never calls onDrawForeground, so the
+// painted badge cannot appear there: a real button is injected next to the title.
+// Nodes 2.0 рисует ноду как DOM и не зовёт onDrawForeground, поэтому нарисованный
+// бейдж там невозможен: рядом с названием вставляется настоящая кнопка.
+function dropHeaderHelp(st) {
+    if (!st || !st.headerBtn) return;
+    safe(() => st.headerBtn.remove(), "header help remove");
+    st.headerBtn = null;
 }
 
-function bindGlobal() {
-    if (globalBound) return;
-    globalBound = true;
-    document.addEventListener("pointermove", (e) => {
-        const active = drag.st;
-        for (const st of livePanels) {
-            const r = st.stageRect();
-            st.hover = insideRect(r, e.clientX, e.clientY);
-            if (st.kind === "stitch") continue;
-            const next = st.hover ? localXY(st.stage, e.clientX, e.clientY) : null;
-            const moved = !samePoint(st.cursor, next);
-            st.cursor = next;
-            if (st === active) continue;
-            if (st.painting) {
-                if (moved) safe(() => st.draw(), "brush cursor");
-            } else if (st.hover) {
-                safe(() => st.hoverCursor(e.clientX, e.clientY), "hover cursor");
-            } else {
-                st.stage.style.cursor = "";
-            }
+function scanTitle(root, panel, want, depth) {
+    if (!root || depth > 7 || !want) return null;
+    for (const child of root.children) {
+        if (child === panel || child.contains(panel)) continue;
+        if (child.classList && child.classList.contains("agi-panel")) continue;
+        const raw = child.tagName === "INPUT" ? child.value : child.textContent;
+        const key = titleKey(raw);
+        if (child.children.length === 0 && key.length >= 6
+            && (key === want || want.includes(key) || key.includes(want))) {
+            return child;
         }
-        if (!active) return;
+        const deeper = scanTitle(child, panel, want, depth + 1);
+        if (deeper) return deeper;
+    }
+    return null;
+}
+
+function headerTitleLeaf(st) {
+    const panel = st.panel;
+    if (!panel || !panel.isConnected) return null;
+    const want = titleKey(st.node.title);
+    let card = panel.parentElement;
+    for (let hop = 0; hop < 10 && card && card !== document.body; hop++) {
+        // Stop before a container that holds another node: injecting there would
+        // put the button into a foreign header.
+        // Стоп перед контейнером с другой нодой: иначе кнопка уедет в чужой заголовок.
+        const panels = card.querySelectorAll(".agi-panel");
+        if (panels.length !== 1 || panels[0] !== panel) return null;
+        for (const sel of TITLE_SEL) {
+            const found = safe(() => card.querySelector(sel), "title selector");
+            if (found && !found.contains(panel) && !panel.contains(found)) return found;
+        }
+        const leaf = scanTitle(card, panel, want, 0);
+        if (leaf) return leaf;
+        card = card.parentElement;
+    }
+    return null;
+}
+
+function syncHeaderHelp(st) {
+    if (!st.isVueMode()) {
+        dropHeaderHelp(st);
+        return;
+    }
+    if (st.headerBtn && st.headerBtn.isConnected) return;
+    dropHeaderHelp(st);
+    const now = Date.now();
+    if (now - num(st.headerTryAt, 0) < HEADER_RETRY_MS) return;
+    st.headerTryAt = now;
+    const leaf = headerTitleLeaf(st);
+    if (!leaf || !leaf.parentElement) return;
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "agi-hdr-help";
+    b.textContent = "?";
+    b.title = "Open the full guide (EN + RU).\n---\nОткрыть подробное руководство (EN + RU).";
+    b.addEventListener("pointerdown", (e) => e.stopPropagation());
+    b.addEventListener("click", (e) => {
         e.preventDefault();
         e.stopPropagation();
-        safe(() => active.dragMove(e), "dragMove");
-        if (active.painting) safe(() => active.draw(), "brush cursor drag");
-    }, true);
-    const endDrag = (e) => {
-        if (!drag.st) return;
-        const st = drag.st;
-        const kind = drag.kind;
-        drag.st = null;
-        drag.kind = "";
-        drag.target = "";
-        safe(() => st.dragEnd(kind, e), "dragEnd");
-    };
-    document.addEventListener("pointerup", endDrag, true);
-    document.addEventListener("pointercancel", endDrag, true);
-    document.addEventListener("wheel", (e) => {
-        for (const st of livePanels) {
-            if (insideRect(st.stageRect(), e.clientX, e.clientY)) {
-                e.preventDefault();
-                e.stopPropagation();
-                e.stopImmediatePropagation();
-                safe(() => st.wheel(e), "wheel");
-                return;
-            }
-        }
-    }, { capture: true, passive: false });
-    document.addEventListener("keydown", (e) => {
-        if (helpEl && helpEl.classList.contains("agi-open")) {
-            if (e.key === "Escape") {
-                e.preventDefault();
-                closeHelp();
-            }
-            return;
-        }
-        const tag = (e.target && e.target.tagName) || "";
-        if (tag === "INPUT" || tag === "TEXTAREA") return;
-        for (const st of livePanels) {
-            if (st.hover && st.key(e)) {
-                e.preventDefault();
-                e.stopPropagation();
-                return;
-            }
-        }
-    }, true);
+        openHelp(st.kind);
+    });
+    leaf.insertAdjacentElement("afterend", b);
+    st.headerBtn = b;
 }
 
-function tick() {
-    tickPhase = (tickPhase + 1) % 2;
-    for (const st of controllers) {
-        safe(() => st.applyVisibility(), "visibility");
-        safe(() => st.applySteps(), "steps");
-        safe(() => st.checkSignature(), "signature");
-        safe(() => st.guardSize(), "size guard");
-        safe(() => st.applyLayout(), "layout");
-        if (tickPhase === 0) safe(() => st.poll(), "poll");
-    }
-}
-
-function startTick() {
-    if (tickTimer) return;
-    tickTimer = window.setInterval(() => safe(tick, "tick"), 500);
+function insideRect(r, x, y) {
+    return !!r && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
 }
 
 function values(node) {
@@ -546,6 +648,14 @@ function linkedNames(node) {
         if (inp && inp.link != null) set.add(inp.name);
     }
     return set;
+}
+
+// The core upload row created by image_upload must survive auto-hiding.
+// Нативный ряд загрузки от image_upload должен переживать авто-скрытие.
+function isUploadButton(w) {
+    if (!w || w.type !== "button") return false;
+    const label = `${w.name || ""} ${w.label || ""}`.toLowerCase();
+    return label.includes("upload");
 }
 
 function zeroSize() {
@@ -575,6 +685,41 @@ function setHidden(w, hidden) {
     safe(() => applySize(w, hidden), "size");
 }
 
+function splitAnnotated(name) {
+    let type = "input";
+    let value = String(name || "");
+    const m = value.match(/^(.*)\s\[(input|output|temp)\]$/i);
+    if (m) {
+        value = m[1];
+        type = m[2].toLowerCase();
+    }
+    const clean = value.replace(/\\/g, "/");
+    const index = clean.lastIndexOf("/");
+    return {
+        filename: index >= 0 ? clean.slice(index + 1) : clean,
+        subfolder: index >= 0 ? clean.slice(0, index) : "",
+        type,
+    };
+}
+
+function viewUrl(name, stamp) {
+    const ref = splitAnnotated(name);
+    const query = "filename=" + encodeURIComponent(ref.filename)
+        + "&subfolder=" + encodeURIComponent(ref.subfolder);
+    return api.apiURL("/view?" + query + "&type=" + ref.type + "&rand=" + (stamp || Date.now()));
+}
+
+function thumbUrl(item, px, kind) {
+    const query = "filename=" + encodeURIComponent(item.name)
+        + "&subfolder=" + encodeURIComponent(item.subfolder || "");
+    return api.apiURL("/agsoft/inpaint/thumb?" + query + "&type=" + kind
+        + "&size=" + px + "&v=" + item.mtime);
+}
+
+function fullName(item) {
+    return item.subfolder ? item.subfolder + "/" + item.name : item.name;
+}
+
 function upstreamImage(node) {
     const graph = app.graph;
     if (!graph) return null;
@@ -588,15 +733,9 @@ function upstreamImage(node) {
         if (!src) return null;
         const iw = (src.widgets || []).find((w) => w.name === "image");
         if (iw && iw.value) {
-            const annotated = String(iw.value);
-            const typeMatch = annotated.match(/\[(input|output|temp)\]\s*$/i);
-            const kind = typeMatch ? typeMatch[1].toLowerCase() : "input";
-            const clean = annotated.replace(/\s*\[(input|output|temp)\]\s*$/i, "");
-            const parts = clean.split("/");
-            const name = parts.pop();
-            const sub = parts.join("/");
-            const url = "/view?filename=" + encodeURIComponent(name) + "&type=" + kind
-                + (sub ? "&subfolder=" + encodeURIComponent(sub) : "");
+            const ref = splitAnnotated(iw.value);
+            const url = "/view?filename=" + encodeURIComponent(ref.filename) + "&type=" + ref.type
+                + (ref.subfolder ? "&subfolder=" + encodeURIComponent(ref.subfolder) : "");
             return { url: api.apiURL(url), loader: src, widget: iw };
         }
         if (src.imgs && src.imgs.length && src.imgs[0].src) {
@@ -616,6 +755,586 @@ async function uploadFile(file) {
     return await r.json();
 }
 
+// The node's own picker: the file lands in image_name and custom_path steps aside,
+// so the Python priority (tensor > path > combo) resolves to the chosen picture.
+// Свой выбор ноды: файл попадает в image_name, custom_path уступает, поэтому
+// приоритет Python (тензор > путь > комбо) даёт выбранную картинку.
+function selectSourceImage(node, name, size) {
+    const st = node._agi;
+    if (!st || !name) return;
+    st.lastImageName = String(name);
+    const w = (node.widgets || []).find((x) => x.name === "image_name");
+    if (w) {
+        const vals = w.options && w.options.values;
+        if (Array.isArray(vals) && !vals.includes(name)) vals.push(name);
+        w.value = name;
+        if (typeof w.callback === "function") safe(() => w.callback(name), "combo callback");
+    }
+    setWidget(node, "custom_path", "");
+    st.vals = values(node);
+    st.stamp = 0;
+    st.lastSrcKey = "";
+    st.pathSeq = (st.pathSeq || 0) + 1;
+    st.loadImage(viewUrl(name, Date.now()), num(size && size.w, 0), num(size && size.h, 0));
+    st.updateInfo();
+}
+
+function setCustomPath(node, path) {
+    const st = node._agi;
+    if (!st) return;
+    setWidget(node, "custom_path", String(path || ""));
+    st.vals = values(node);
+    st.stamp = 0;
+    st.lastSrcKey = "";
+    st.updateInfo();
+    st.schedulePath();
+}
+
+async function importServerFile(node, ref) {
+    const st = node._agi;
+    if (!st) return;
+    st.flash("📥 Импорт в input...");
+    try {
+        const r = await fetch(api.apiURL("/agsoft/inpaint/import"), {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                filename: ref.filename,
+                subfolder: ref.subfolder || "",
+                type: ref.type || "input",
+            }),
+        });
+        if (!r.ok) {
+            st.flash("❌ Импорт не удался");
+            return;
+        }
+        const d = await r.json();
+        selectSourceImage(node, d.image, { w: num(d.width, 0), h: num(d.height, 0) });
+        st.flash("✅ " + d.image);
+    } catch (e) {
+        console.warn("[AGSoft Inpaint] import failed:", e);
+        st.flash("❌ Импорт не удался");
+    }
+}
+
+async function uploadToNode(node, file) {
+    const st = node._agi;
+    if (!st || !file) return;
+    if (file.type && !file.type.startsWith("image/")) {
+        st.flash("❌ Только изображения");
+        return;
+    }
+    const src = upstreamImage(node);
+    st.flash("📤 Загрузка...");
+    try {
+        const data = await uploadFile(file);
+        if (!data || !data.name) throw new Error("no name");
+        const name = data.subfolder ? data.subfolder + "/" + data.name : data.name;
+        if (src && src.loader && src.widget) {
+            const vals = src.widget.options && src.widget.options.values;
+            if (Array.isArray(vals) && !vals.includes(name)) vals.push(name);
+            src.widget.value = name;
+            if (typeof src.widget.callback === "function") src.widget.callback(name);
+            src.loader.setDirtyCanvas(true, true);
+            st.loadImage(viewUrl(name, Date.now()), 0, 0);
+        } else {
+            selectSourceImage(node, name, null);
+        }
+        st.flash("✅ Загружено");
+    } catch (e) {
+        console.warn("[AGSoft Inpaint] upload failed:", e);
+        st.flash("❌ Загрузка не удалась");
+    }
+}
+
+function parseViewRef(text) {
+    let url = null;
+    try {
+        url = new URL(String(text), window.location.origin);
+    } catch (e) {
+        return null;
+    }
+    if (!/\/view\/?$/.test(url.pathname)) return null;
+    const filename = url.searchParams.get("filename") || "";
+    if (!filename) return null;
+    return {
+        filename,
+        subfolder: url.searchParams.get("subfolder") || "",
+        type: url.searchParams.get("type") || "input",
+    };
+}
+
+function fileUrlToPath(text) {
+    let value = decodeURIComponent(String(text).replace(/^file:\/\/+/i, ""));
+    if (/^\/[a-zA-Z]:/.test(value)) value = value.slice(1);
+    return value;
+}
+
+function looksLikePath(text) {
+    const value = String(text || "").trim();
+    if (!IMAGE_EXT_RE.test(value)) return false;
+    return /^[a-zA-Z]:[\\/]/.test(value) || value.startsWith("/") || value.startsWith("\\\\");
+}
+
+// Data is read synchronously: dataTransfer is empty once the event is gone.
+// Данные читаются синхронно: после события dataTransfer уже пуст.
+function readTransfer(transfer) {
+    const data = { files: [], texts: [] };
+    if (!transfer) return data;
+    for (const file of Array.from(transfer.files || [])) data.files.push(file);
+    for (const type of Array.from(transfer.types || [])) {
+        if (type === "Files") continue;
+        let value = "";
+        try {
+            value = transfer.getData(type);
+        } catch (e) {
+            value = "";
+        }
+        if (value) data.texts.push(value);
+    }
+    return data;
+}
+
+function pickLink(texts) {
+    for (const block of texts) {
+        for (const rawLine of String(block).split(/\r?\n/)) {
+            const line = rawLine.trim();
+            if (!line || line.startsWith("#")) continue;
+            const html = line.match(/src\s*=\s*["']([^"']+)["']/i);
+            const candidate = html ? html[1] : line.split("\t")[0];
+            if (parseViewRef(candidate)) return candidate;
+            if (/^(file|https?):/i.test(candidate)) return candidate;
+            if (looksLikePath(candidate)) return candidate;
+            if (IMAGE_EXT_RE.test(candidate)) return candidate;
+        }
+    }
+    return "";
+}
+
+async function applyLink(node, link) {
+    const st = node._agi;
+    const ref = parseViewRef(link);
+    if (ref) {
+        await importServerFile(node, ref);
+        return;
+    }
+    if (/^file:/i.test(link)) {
+        setCustomPath(node, fileUrlToPath(link));
+        return;
+    }
+    if (looksLikePath(link)) {
+        setCustomPath(node, link.trim());
+        return;
+    }
+    if (/^https?:/i.test(link)) {
+        try {
+            const r = await fetch(link);
+            if (!r.ok) throw new Error("http " + r.status);
+            const blob = await r.blob();
+            const tail = link.split("?")[0].split("/").pop() || "image.png";
+            await uploadToNode(node, new File([blob], tail, { type: blob.type }));
+        } catch (e) {
+            console.warn("[AGSoft Inpaint] link fetch failed:", e);
+            if (st) st.flash("❌ Ссылка недоступна");
+        }
+        return;
+    }
+    if (IMAGE_EXT_RE.test(link.trim())) {
+        await importServerFile(node, { filename: link.trim(), subfolder: "", type: "input" });
+        return;
+    }
+    if (st) st.flash("❌ Неподдерживаемый объект");
+}
+
+async function applyTransfer(node, data) {
+    const st = node._agi;
+    if (!st) return;
+    const now = Date.now();
+    if (now - num(st.lastDropAt, 0) < DROP_GUARD_MS) return;
+    st.lastDropAt = now;
+    // The link wins over files: the browser synthesizes a re-encoded copy.
+    // Ссылка важнее файлов: браузер подкладывает пережатую копию.
+    const link = pickLink(data.texts);
+    if (link) {
+        await applyLink(node, link);
+        return;
+    }
+    if (data.files.length) {
+        await uploadToNode(node, data.files[0]);
+        return;
+    }
+    st.flash("❌ Нечего загружать");
+}
+
+// ==============================================================================
+// THUMBNAIL PICKER / ОКНО ЭСКИЗОВ
+// ==============================================================================
+function closeThumbs() {
+    if (!thumbDialog) return;
+    const d = thumbDialog;
+    thumbDialog = null;
+    document.removeEventListener("keydown", d.onKey, true);
+    if (d.observer) safe(() => d.observer.disconnect(), "picker observer");
+    if (d.raf) cancelAnimationFrame(d.raf);
+    if (d.searchTimer) clearTimeout(d.searchTimer);
+    d.cards.clear();
+    d.overlay.remove();
+}
+
+function createThumbCard(d, index) {
+    const item = d.view[index];
+    const full = fullName(item);
+    const card = document.createElement("div");
+    card.className = "agi-th-card";
+    if (full === d.current) card.classList.add("agi-sel");
+    if (index === d.cursor) card.classList.add("agi-cur");
+    card.title = full;
+    card.style.left = ((index % d.cols) * d.rowH) + "px";
+    card.style.top = (Math.floor(index / d.cols) * d.rowH) + "px";
+    card.style.width = d.cell + "px";
+    card.style.height = d.cell + "px";
+    const img = document.createElement("img");
+    img.loading = "lazy";
+    img.decoding = "async";
+    img.alt = item.name;
+    img.src = thumbUrl(item, d.px, d.kind);
+    img.onerror = () => img.remove();
+    const name = document.createElement("div");
+    name.className = "agi-th-name";
+    name.textContent = item.name;
+    card.append(img, name);
+    card.onclick = () => pickThumbIndex(index);
+    return card;
+}
+
+function renderThumbWindow() {
+    const d = thumbDialog;
+    if (!d) return;
+    if (!d.view.length) {
+        for (const card of d.cards.values()) card.remove();
+        d.cards.clear();
+        return;
+    }
+    const rows = Math.ceil(d.view.length / d.cols);
+    const top = d.viewport.scrollTop;
+    const height = d.viewport.clientHeight;
+    const first = Math.max(0, Math.floor(top / d.rowH) - THUMB_OVERSCAN);
+    const last = Math.min(rows, Math.ceil((top + height) / d.rowH) + THUMB_OVERSCAN);
+    const needed = new Set();
+    for (let row = first; row < last; row++) {
+        for (let col = 0; col < d.cols; col++) {
+            const index = row * d.cols + col;
+            if (index >= d.view.length) break;
+            needed.add(index);
+        }
+    }
+    for (const [index, card] of d.cards) {
+        if (needed.has(index)) continue;
+        card.remove();
+        d.cards.delete(index);
+    }
+    for (const index of needed) {
+        if (d.cards.has(index)) continue;
+        const card = createThumbCard(d, index);
+        d.sizer.appendChild(card);
+        d.cards.set(index, card);
+    }
+    for (const [index, card] of d.cards) {
+        card.classList.toggle("agi-cur", index === d.cursor);
+    }
+}
+
+function layoutThumbs() {
+    const d = thumbDialog;
+    if (!d) return;
+    const wanted = num(d.size.value, 140);
+    const width = Math.max(d.viewport.clientWidth, wanted);
+    const cols = Math.max(1, Math.floor((width + THUMB_GAP) / (wanted + THUMB_GAP)));
+    d.cols = cols;
+    d.cell = Math.max(48, Math.floor((width - THUMB_GAP * (cols - 1)) / cols));
+    d.rowH = d.cell + THUMB_GAP;
+    // Three fixed thumbnail sizes maximize cache hits on the server.
+    // Три фиксированных размера эскизов дают максимум попаданий в кэш сервера.
+    d.px = d.cell <= 130 ? 128 : (d.cell <= 260 ? 256 : 384);
+    const rows = Math.ceil(d.view.length / cols);
+    d.sizer.style.height = Math.max(0, rows * d.rowH - THUMB_GAP) + "px";
+    d.empty.style.display = d.view.length ? "none" : "block";
+    for (const card of d.cards.values()) card.remove();
+    d.cards.clear();
+    renderThumbWindow();
+}
+
+function scrollThumbIntoView(index) {
+    const d = thumbDialog;
+    if (!d) return;
+    const top = Math.floor(index / d.cols) * d.rowH;
+    const viewTop = d.viewport.scrollTop;
+    const viewBottom = viewTop + d.viewport.clientHeight;
+    if (top < viewTop) d.viewport.scrollTop = top;
+    else if (top + d.cell > viewBottom) d.viewport.scrollTop = top + d.cell - d.viewport.clientHeight;
+    renderThumbWindow();
+}
+
+function centerThumbOn(index) {
+    const d = thumbDialog;
+    if (!d) return;
+    const row = Math.floor(index / d.cols);
+    d.viewport.scrollTop = Math.max(0, row * d.rowH - (d.viewport.clientHeight - d.cell) / 2);
+    renderThumbWindow();
+}
+
+function moveThumbCursor(delta) {
+    const d = thumbDialog;
+    if (!d || !d.view.length) return;
+    const next = clamp(d.cursor + delta, 0, d.view.length - 1);
+    if (next === d.cursor) return;
+    d.cursor = next;
+    scrollThumbIntoView(next);
+}
+
+function pickThumbIndex(index) {
+    const d = thumbDialog;
+    if (!d) return;
+    const item = d.view[index];
+    if (!item) return;
+    const node = d.node;
+    const kind = d.kind;
+    closeThumbs();
+    if (kind === "output") {
+        // An output file is copied into input: that is how it becomes a source.
+        // Файл из output копируется в input: только так он станет источником.
+        importServerFile(node, { filename: item.name, subfolder: item.subfolder, type: "output" });
+        return;
+    }
+    selectSourceImage(node, fullName(item), null);
+}
+
+function filterThumbs() {
+    const d = thumbDialog;
+    if (!d) return;
+    const term = d.search.value.trim().toLowerCase();
+    const folder = d.folder.value;
+    d.current = d.kind === "input"
+        ? String(values(d.node).image_name || "")
+        : "";
+    d.view = d.files.filter((item) => {
+        if (folder !== "*" && item.subfolder !== folder) return false;
+        if (!term) return true;
+        return fullName(item).toLowerCase().includes(term);
+    });
+    d.count.textContent = d.view.length + " / " + d.files.length;
+    const index = d.current ? d.view.findIndex((item) => fullName(item) === d.current) : -1;
+    d.cursor = index >= 0 ? index : 0;
+    d.viewport.scrollTop = 0;
+    layoutThumbs();
+    if (index >= 0) centerThumbOn(index);
+}
+
+async function loadThumbs(force) {
+    const d = thumbDialog;
+    if (!d) return;
+    d.count.textContent = "…";
+    try {
+        const query = "type=" + d.kind + "&force=" + (force ? 1 : 0);
+        const r = await fetch(api.apiURL("/agsoft/inpaint/thumbs?" + query));
+        if (!r.ok) throw new Error("http " + r.status);
+        const data = await r.json();
+        if (thumbDialog !== d) return;
+        d.files = Array.isArray(data.files) ? data.files : [];
+        const folders = Array.isArray(data.folders) ? data.folders : [];
+        const selected = d.folder.value || "*";
+        d.folder.replaceChildren();
+        const all = document.createElement("option");
+        all.value = "*";
+        all.textContent = "all folders / все папки";
+        d.folder.appendChild(all);
+        for (const name of folders) {
+            const option = document.createElement("option");
+            option.value = name;
+            option.textContent = name;
+            d.folder.appendChild(option);
+        }
+        d.folder.value = folders.includes(selected) ? selected : "*";
+        filterThumbs();
+    } catch (e) {
+        console.warn("[AGSoft Inpaint] thumbnails failed:", e);
+        if (thumbDialog === d) d.count.textContent = "error / ошибка";
+    }
+}
+
+function setPickerKind(kind) {
+    const d = thumbDialog;
+    if (!d || d.kind === kind) return;
+    d.kind = kind;
+    d.files = [];
+    d.view = [];
+    d.cursor = 0;
+    d.folder.value = "*";
+    d.inputTab.classList.toggle("agi-on", kind === "input");
+    d.outputTab.classList.toggle("agi-on", kind === "output");
+    d.title.textContent = kind === "output"
+        ? "🖼 Output thumbnails / Эскизы output"
+        : "🖼 Input thumbnails / Эскизы input";
+    d.note.textContent = kind === "output"
+        ? "output → copy into input / output → копия в input"
+        : "arrows + Enter / стрелки + Enter";
+    loadThumbs(false);
+}
+
+function pickerKeyDown(e) {
+    const d = thumbDialog;
+    if (!d) return;
+    if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        closeThumbs();
+        return;
+    }
+    const inSearch = document.activeElement === d.search;
+    if (e.key === "Enter") {
+        e.preventDefault();
+        e.stopPropagation();
+        pickThumbIndex(d.cursor);
+        return;
+    }
+    // Inside the search field left/right move the text caret.
+    // В поле поиска стрелки влево/вправо двигают каретку текста.
+    if (inSearch && (e.key === "ArrowLeft" || e.key === "ArrowRight")) return;
+    const deltas = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -d.cols, ArrowDown: d.cols };
+    const delta = deltas[e.key];
+    if (delta === undefined) return;
+    e.preventDefault();
+    e.stopPropagation();
+    moveThumbCursor(delta);
+}
+
+function openThumbs(node) {
+    if (thumbDialog && thumbDialog.node === node
+        && Date.now() - thumbDialog.openedAt < PICKER_GUARD_MS) return true;
+    closeThumbs();
+    try {
+        const overlay = document.createElement("div");
+        overlay.className = "agi-th";
+        const box = document.createElement("div");
+        box.className = "agi-th-box";
+        const head = document.createElement("div");
+        head.className = "agi-th-head";
+        const foot = document.createElement("div");
+        foot.className = "agi-th-foot";
+
+        const title = document.createElement("div");
+        title.className = "agi-th-title agi-th-grow";
+        title.textContent = "🖼 Input thumbnails / Эскизы input";
+        const count = document.createElement("div");
+        count.className = "agi-th-title";
+        count.textContent = "…";
+        const search = document.createElement("input");
+        search.className = "agi-th-field agi-th-search";
+        search.type = "text";
+        search.placeholder = "search / поиск";
+        const folder = document.createElement("select");
+        folder.className = "agi-th-field";
+        const size = document.createElement("input");
+        size.className = "agi-th-field agi-th-size";
+        size.type = "range";
+        size.min = "90";
+        size.max = "260";
+        size.step = "10";
+        size.value = "140";
+        size.title = "Thumbnail size / Размер эскизов";
+        const refresh = document.createElement("button");
+        refresh.type = "button";
+        refresh.className = "agi-th-icon";
+        refresh.textContent = "⟳";
+        refresh.title = "Refresh / Обновить";
+        const close = document.createElement("button");
+        close.type = "button";
+        close.className = "agi-th-icon";
+        close.textContent = "✕";
+        close.title = "Close / Закрыть";
+
+        const inputTab = document.createElement("button");
+        inputTab.type = "button";
+        inputTab.className = "agi-th-tab agi-on";
+        inputTab.textContent = "📥 input";
+        inputTab.title = "Input folder / Папка input";
+        const outputTab = document.createElement("button");
+        outputTab.type = "button";
+        outputTab.className = "agi-th-tab";
+        outputTab.textContent = "📤 output";
+        outputTab.title = "Output folder / Папка output";
+        const note = document.createElement("div");
+        note.className = "agi-th-note";
+        note.textContent = "arrows + Enter / стрелки + Enter";
+
+        const viewport = document.createElement("div");
+        viewport.className = "agi-th-view";
+        const sizer = document.createElement("div");
+        sizer.className = "agi-th-sizer";
+        const empty = document.createElement("div");
+        empty.className = "agi-th-empty";
+        empty.textContent = "no images / нет изображений";
+        empty.style.display = "none";
+        viewport.append(sizer, empty);
+
+        head.append(title, count, search, folder, size, refresh, close);
+        foot.append(inputTab, outputTab, note);
+        box.append(head, viewport, foot);
+        overlay.appendChild(box);
+
+        document.addEventListener("keydown", pickerKeyDown, true);
+        overlay.addEventListener("pointerdown", (e) => {
+            e.stopPropagation();
+            if (e.target === overlay) closeThumbs();
+        });
+
+        thumbDialog = {
+            node, overlay, viewport, sizer, empty, search, folder, size, count, title, note,
+            inputTab, outputTab, onKey: pickerKeyDown,
+            kind: "input", files: [], view: [], cards: new Map(),
+            cols: 1, cell: 140, rowH: 148, px: 256, current: "", cursor: 0,
+            raf: 0, searchTimer: null, observer: null, openedAt: Date.now(),
+        };
+        const d = thumbDialog;
+        viewport.addEventListener("scroll", () => {
+            if (d.raf) return;
+            d.raf = requestAnimationFrame(() => {
+                d.raf = 0;
+                renderThumbWindow();
+            });
+        });
+        search.oninput = () => {
+            if (d.searchTimer) clearTimeout(d.searchTimer);
+            d.searchTimer = setTimeout(() => {
+                d.searchTimer = null;
+                filterThumbs();
+            }, SEARCH_DEBOUNCE_MS);
+        };
+        folder.onchange = () => filterThumbs();
+        size.oninput = () => layoutThumbs();
+        refresh.onclick = () => loadThumbs(true);
+        close.onclick = () => closeThumbs();
+        inputTab.onclick = () => setPickerKind("input");
+        outputTab.onclick = () => setPickerKind("output");
+
+        document.body.appendChild(overlay);
+        if (typeof ResizeObserver === "function") {
+            d.observer = new ResizeObserver(() => safe(layoutThumbs, "picker layout"));
+            d.observer.observe(viewport);
+        }
+        search.focus();
+        layoutThumbs();
+        loadThumbs(false);
+        return true;
+    } catch (e) {
+        console.warn("[AGSoft Inpaint] picker failed:", e);
+        closeThumbs();
+        return false;
+    }
+}
+
+// ==============================================================================
+// BRUSH / КИСТЬ
+// ==============================================================================
 // Overlapping soft stamps saturate and kill SOFT. One path per stroke, drawn as
 // concentric passes whose alphas solve a quadratic cumulative profile.
 // Наложение мягких отпечатков забивает спад. Один путь на штрих концентрическими
@@ -678,10 +1397,171 @@ function compositeStroke(target, stroke, w, h) {
     tg.globalCompositeOperation = "source-over";
 }
 
+// ==============================================================================
+// GLOBAL INPUT / ГЛОБАЛЬНЫЙ ВВОД
+// ==============================================================================
+function bindGlobal() {
+    if (globalBound) return;
+    globalBound = true;
+    document.addEventListener("pointermove", (e) => {
+        const active = drag.st;
+        for (const st of livePanels) {
+            const r = st.stageRect();
+            st.hover = insideRect(r, e.clientX, e.clientY);
+            if (st.kind === "stitch") continue;
+            const next = st.hover ? localXY(st.stage, e.clientX, e.clientY) : null;
+            const moved = !samePoint(st.cursor, next);
+            st.cursor = next;
+            if (st === active) continue;
+            if (st.painting) {
+                if (moved) safe(() => st.draw(), "brush cursor");
+            } else if (st.hover) {
+                safe(() => st.hoverCursor(e.clientX, e.clientY), "hover cursor");
+            } else {
+                st.stage.style.cursor = "";
+            }
+        }
+        if (!active) return;
+        e.preventDefault();
+        e.stopPropagation();
+        safe(() => active.dragMove(e), "dragMove");
+        if (active.painting) safe(() => active.draw(), "brush cursor drag");
+    }, true);
+    const endDrag = (e) => {
+        if (!drag.st) return;
+        const st = drag.st;
+        const kind = drag.kind;
+        drag.st = null;
+        drag.kind = "";
+        drag.target = "";
+        safe(() => st.dragEnd(kind, e), "dragEnd");
+    };
+    document.addEventListener("pointerup", endDrag, true);
+    document.addEventListener("pointercancel", endDrag, true);
+    document.addEventListener("wheel", (e) => {
+        if (thumbDialog) return;
+        for (const st of livePanels) {
+            if (insideRect(st.stageRect(), e.clientX, e.clientY)) {
+                e.preventDefault();
+                e.stopPropagation();
+                e.stopImmediatePropagation();
+                safe(() => st.wheel(e), "wheel");
+                return;
+            }
+        }
+    }, { capture: true, passive: false });
+    document.addEventListener("keydown", (e) => {
+        if (thumbDialog) return;
+        if (helpEl && helpEl.classList.contains("agi-open")) {
+            if (e.key === "Escape") {
+                e.preventDefault();
+                closeHelp();
+            }
+            return;
+        }
+        const tag = (e.target && e.target.tagName) || "";
+        if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+        for (const st of livePanels) {
+            if (st.hover && st.key(e)) {
+                e.preventDefault();
+                e.stopPropagation();
+                return;
+            }
+        }
+    }, true);
+    document.addEventListener("dragover", onCanvasDragOver, true);
+    document.addEventListener("dragleave", onCanvasDragLeave, true);
+    document.addEventListener("drop", onCanvasDrop, true);
+}
+
+function isOurNode(node) {
+    return !!node && !!node._agi
+        && (node.comfyClass === CROP_CLASS || node.comfyClass === OUTPAINT_CLASS);
+}
+
+function nodeAtPointer(e) {
+    const canvas = app.canvas;
+    if (!canvas || !app.graph || typeof canvas.convertEventToCanvasOffset !== "function") return null;
+    const off = canvas.convertEventToCanvasOffset(e);
+    const nodes = app.graph._nodes || [];
+    for (let i = nodes.length - 1; i >= 0; i--) {
+        const node = nodes[i];
+        if (!isOurNode(node)) continue;
+        if (off[0] >= node.pos[0] && off[0] <= node.pos[0] + node.size[0]
+            && off[1] >= node.pos[1] && off[1] <= node.pos[1] + node.size[1]) return node;
+    }
+    return null;
+}
+
+function clearDropHover(except) {
+    const nodes = (app.graph && app.graph._nodes) || [];
+    for (const node of nodes) {
+        if (!isOurNode(node) || node === except || !node._agi.dropHover) continue;
+        node._agi.dropHover = false;
+        node.setDirtyCanvas(true, false);
+    }
+}
+
+function isGraphEvent(e) {
+    return !!(app.canvas && app.canvas.canvas && e.target === app.canvas.canvas);
+}
+
+function onCanvasDragOver(e) {
+    if (thumbDialog || !isGraphEvent(e)) return;
+    const node = nodeAtPointer(e);
+    clearDropHover(node);
+    if (!node) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (!node._agi.dropHover) {
+        node._agi.dropHover = true;
+        node.setDirtyCanvas(true, false);
+    }
+}
+
+function onCanvasDragLeave(e) {
+    if (!isGraphEvent(e)) return;
+    clearDropHover(null);
+}
+
+function onCanvasDrop(e) {
+    if (thumbDialog || !isGraphEvent(e)) return;
+    const node = nodeAtPointer(e);
+    clearDropHover(null);
+    if (!node) return;
+    const data = readTransfer(e.dataTransfer);
+    e.preventDefault();
+    e.stopPropagation();
+    e.stopImmediatePropagation();
+    applyTransfer(node, data);
+}
+
+function tick() {
+    tickPhase = (tickPhase + 1) % 2;
+    for (const st of controllers) {
+        safe(() => st.applyVisibility(), "visibility");
+        safe(() => st.applySteps(), "steps");
+        safe(() => st.checkSignature(), "signature");
+        safe(() => st.guardSize(), "size guard");
+        safe(() => st.applyLayout(), "layout");
+        safe(() => syncHeaderHelp(st), "header help");
+        if (tickPhase === 0) safe(() => st.poll(), "poll");
+    }
+}
+
+function startTick() {
+    if (tickTimer) return;
+    tickTimer = window.setInterval(() => safe(tick, "tick"), 500);
+}
+
+// ==============================================================================
+// NODE PANEL / ПАНЕЛЬ НОДЫ
+// ==============================================================================
 function attach(node, kind) {
     const st = {
-        node, kind, hover: false, waiting: false, dragOver: false, flashMsg: null,
-        img: null, maskImg: null, before: null, after: null, cursor: null,
+        node, kind, hover: false, waiting: false, dragOver: false, dropHover: false, flashMsg: null,
+        img: null, rawImg: null, rawW: 0, rawH: 0, orientCanvas: null, orientKey: "",
+        maskImg: null, before: null, after: null, cursor: null,
         imgW: 0, imgH: 0, maskBox: null, maskSrc: "none", boxKey: "",
         rect: { x: 0, y: 0, w: 0, h: 0 }, marquee: null,
         view: { zoom: 1, px: 0, py: 0 }, disp: null, wipe: 0.5,
@@ -689,7 +1569,11 @@ function attach(node, kind) {
         painting: false, erase: false, brush: 0.035, soft: 0.35, strokes: [],
         maskCanvas: null, maskDirty: true, maskVersion: 0, stroke: null,
         tintCanvas: null, tintKey: "", dirtyPaint: false, sentSig: "",
-        vals: values(node), lastSig: "", lastSrcKey: "", panelH: MIN_PANEL_H, baseHeight: 0,
+        vals: values(node), lastSig: "", lastSrcKey: "", loadSeq: 0, pathSeq: 0, pathTimer: null,
+        lastImageName: String(values(node).image_name || ""),
+        lastDropAt: 0, layoutBusy: false,
+        uploadBtn: null, headerBtn: null, headerTryAt: 0,
+        panelH: MIN_PANEL_H, baseHeight: 0,
         lastClassicDraw: 0, timers: [], ro: null, dw: null,
         ratioChips: [], snapChips: [], anchorChips: [], swatches: [],
     };
@@ -758,8 +1642,9 @@ function attach(node, kind) {
     spoiler.appendChild(document.createElement("i"));
     bar.appendChild(spoiler);
 
-    let bPaint = null, bUp = null, bFit = null, bFrame = null, bReset = null, bMask = null;
-    let bPause = null, bGo = null, bWipe = null, bErase = null, bUndo = null, bClear = null;
+    let bPaint = null, bThumbs = null, bUp = null, bFit = null, bFrame = null;
+    let bReset = null, bMask = null, bPause = null, bGo = null, bWipe = null;
+    let bErase = null, bUndo = null, bClear = null;
     let trackSize = null, trackSoft = null;
     const paintBar = mkRow("agi-bar agi-paint");
     const ratioRow = mkRow("agi-chips");
@@ -780,6 +1665,9 @@ function attach(node, kind) {
             + "Press Queue to apply.\n---\n"
             + "Рисовать маску (B). Левая кнопка рисует, правая или Alt стирает. "
             + "Нажмите Queue, чтобы применить.");
+        bThumbs = mkBtn(bar, "🖼", "agi-icon",
+            "Thumbnail picker: input / output, search, subfolders.\n---\n"
+            + "Окно эскизов: input / output, поиск, подпапки.");
         bUp = mkBtn(bar, "📁", "agi-icon",
             "Load an image into this node's picker, or into a connected Load Image.\n---\n"
             + "Загрузить изображение в выбор этой ноды или в подключённый Load Image.");
@@ -959,7 +1847,9 @@ function attach(node, kind) {
     };
 
     const origCompute = node.computeSize;
-    const origComputeSize = origCompute ? function (...args) { return origCompute.apply(node, args); } : null;
+    const origComputeSize = origCompute
+        ? function (...args) { return origCompute.apply(node, args); }
+        : null;
 
     st.measureBase = () => {
         const saved = st.panelH;
@@ -1001,6 +1891,10 @@ function attach(node, kind) {
         panel.style.flex = "1 1 auto";
     };
 
+    // The panel must never push its status lines outside the node: when the space
+    // left is below the minimum, the node grows by the deficit instead.
+    // Панель не выталкивает строки статуса за ноду: если места меньше минимума,
+    // нода дорастает на недостающую величину.
     st.applyLayout = () => {
         if (node.flags && node.flags.collapsed) return;
         if (st.isVueMode()) {
@@ -1013,7 +1907,17 @@ function attach(node, kind) {
             ? st.dw.last_y
             : Math.max(0, st.baseHeight - MIN_PANEL_H);
         const floor = st.collapsed ? BAR_H + PAD * 2 : MIN_PANEL_H;
-        const avail = clamp(Math.round(node.size[1] - top - 10), floor, MIN_PANEL_H + MAX_EXTRA);
+        let avail = Math.round(node.size[1] - top - BOTTOM_GAP);
+        if (avail < floor && !st.layoutBusy) {
+            const need = Math.round(top + floor + BOTTOM_GAP);
+            if (need > node.size[1] + 1) {
+                st.layoutBusy = true;
+                safe(() => node.setSize([node.size[0], need]), "layout grow");
+                st.layoutBusy = false;
+                avail = floor;
+            }
+        }
+        avail = clamp(avail, floor, MIN_PANEL_H + MAX_EXTRA);
         panel.style.minHeight = floor + "px";
         if (Math.abs(avail - st.panelH) > 1) {
             st.panelH = avail;
@@ -1088,6 +1992,56 @@ function attach(node, kind) {
             st.pushCoords();
         }
         st.refreshMaskBox(true);
+    };
+
+    // Oriented working canvas: geometry stays in full oriented pixels, the raster
+    // is capped so the preview never allocates the source resolution.
+    // Ориентированный рабочий холст: геометрия в полных ориентированных пикселях,
+    // растр ограничен, чтобы превью не аллоцировало разрешение исходника.
+    st.applyOrientation = () => {
+        const im = st.rawImg;
+        if (!im || !st.rawW || !st.rawH) {
+            st.img = null;
+            st.orientKey = "";
+            st.updateInfo();
+            st.draw();
+            return;
+        }
+        const a = ((resolveAngle(st.vals) % 360) + 360) % 360;
+        const flip = String(st.vals.flip_mode || "none");
+        const dims = rotateDims(st.rawW, st.rawH, a);
+        st.orientKey = a + "|" + flip + "|" + st.rawW + "x" + st.rawH;
+        const work = Math.min(1, PREVIEW_WORK / Math.max(dims.w, dims.h));
+        const cw = Math.max(1, Math.round(dims.w * work));
+        const ch = Math.max(1, Math.round(dims.h * work));
+        if (!st.orientCanvas) st.orientCanvas = document.createElement("canvas");
+        const c = st.orientCanvas;
+        if (c.width !== cw) c.width = cw;
+        if (c.height !== ch) c.height = ch;
+        const g = c.getContext("2d");
+        g.setTransform(1, 0, 0, 1, 0, 0);
+        g.clearRect(0, 0, cw, ch);
+        g.imageSmoothingEnabled = a % 90 !== 0;
+        g.imageSmoothingQuality = "high";
+        const fx = flip === "horizontal" ? -1 : 1;
+        const fy = flip === "vertical" ? -1 : 1;
+        const sw = st.rawW * work;
+        const sh = st.rawH * work;
+        g.save();
+        g.translate(cw / 2, ch / 2);
+        g.scale(fx, fy);
+        g.rotate(-a * Math.PI / 180);
+        g.drawImage(im, -sw / 2, -sh / 2, sw, sh);
+        g.restore();
+        st.img = c;
+        st.setImageSize(dims.w, dims.h);
+        st.maskDirty = true;
+        st.boxKey = "";
+        st.tintKey = "";
+        st.refreshMaskBox(true);
+        st.updateInfo();
+        st.applyLayout();
+        st.resizeCanvas();
     };
 
     st.maskRaster = () => {
@@ -1305,7 +2259,9 @@ function attach(node, kind) {
         }
         st.vals = values(node);
         const chip = ANCHOR_CHIPS.find((a) => a[0] === name);
-        st.flash("Якорь: " + (chip ? String(chip[2]).split("---")[1].trim().replace("Якорь: ", "") : name));
+        st.flash("Якорь: " + (chip
+            ? String(chip[2]).split("---")[1].trim().replace("Якорь: ", "")
+            : name));
         st.updateInfo();
         st.draw();
     };
@@ -1505,10 +2461,14 @@ function attach(node, kind) {
             }
         }
         ctx.fillStyle = "rgba(10,14,18,0.7)";
-        ctx.fillRect(4, h - 20, 78, 16);
+        ctx.fillRect(4, h - 20, 118, 16);
         ctx.fillStyle = "#8fa3ad";
         ctx.font = "600 10px system-ui";
-        ctx.fillText(Math.round(st.view.zoom * 100) + "% · шаг " + plan.mult, 10, h - 8);
+        const angle = ((resolveAngle(st.vals) % 360) + 360) % 360;
+        const flip = String(st.vals.flip_mode || "none");
+        const flipMark = flip === "horizontal" ? " ↔" : (flip === "vertical" ? " ↕" : "");
+        ctx.fillText(Math.round(st.view.zoom * 100) + "% · шаг " + plan.mult
+            + " · " + angle + "°" + flipMark, 10, h - 8);
         if (st.painting && st.cursor) st.drawBrushRing(scale);
         st.setCursorStyle();
     };
@@ -1762,10 +2722,10 @@ function attach(node, kind) {
         const canvasScope = st.isCanvas();
         let text;
         if (st.flashMsg) text = st.flashMsg;
-        else if (st.dragOver) text = "📥 Отпустите файл для загрузки";
+        else if (st.dragOver || st.dropHover) text = "📥 Отпустите файл для загрузки";
         else if (st.waiting) text = "⏸ Пауза: настройте область и нажмите ▶";
         else if (kind === "stitch" && !st.after) text = "Запустите граф для сравнения «до / после» · ? справка";
-        else if (!st.img) text = "Выберите файл в image_name или подключите Load Image · ? справка";
+        else if (!st.img) text = "🖼 Выберите файл · перетащите на ноду · ? справка";
         else if (st.dirtyPaint) text = "✏ Маска изменена — нажмите Queue";
         else if (st.painting) text = st.erase
             ? "🧽 Ластик · SOFT задаёт мягкость · ↶ отмена"
@@ -1779,8 +2739,8 @@ function attach(node, kind) {
         st.status.title = text;
         st.empty.textContent = kind === "stitch"
             ? "Запустите граф, чтобы увидеть «до / после».\n---\nRun the graph to see before / after."
-            : "Выберите файл в image_name, задайте custom_path или подключите Load Image.\n---\n"
-                + "Pick image_name, set custom_path or connect Load Image.";
+            : "🖼 Выберите файл в image_name, задайте custom_path\nили перетащите изображение на ноду.\n---\n"
+                + "Pick image_name, set custom_path or drop an image onto the node.";
         if (kind === "stitch") {
             st.sizeLine.textContent = st.after
                 ? `📐 ${st.after.naturalWidth}×${st.after.naturalHeight} · разделитель ${Math.round(st.wipe * 100)}%`
@@ -1797,7 +2757,7 @@ function attach(node, kind) {
                 : "📐 --×--";
         }
         panel.classList.toggle("agi-waiting", !!st.waiting);
-        panel.classList.toggle("agi-dragover", !!st.dragOver);
+        panel.classList.toggle("agi-dragover", !!(st.dragOver || st.dropHover));
         panel.classList.toggle("agi-collapsed", !!st.collapsed);
         panel.classList.toggle("agi-painting", !!st.painting);
         panel.classList.toggle("agi-dirty", !!st.dirtyPaint);
@@ -1875,6 +2835,25 @@ function attach(node, kind) {
             }
         } else if (k === "f" || k === "а") { st.fitCanvas(); return true; }
         if (k === "b" || k === "и") { st.togglePaint(); return true; }
+        if (k === "t" || k === "е") { openThumbs(node); return true; }
+        if (k === "h" || k === "р") {
+            const cur = String(st.vals.flip_mode || "none");
+            const next = cur === "none" ? "horizontal" : (cur === "horizontal" ? "vertical" : "none");
+            setWidget(node, "flip_mode", next);
+            st.vals = values(node);
+            st.applyOrientation();
+            st.flash("Отражение: " + next);
+            return true;
+        }
+        if (k === "q" || k === "й") {
+            const a = ((resolveAngle(st.vals) % 360) + 360) % 360;
+            setWidget(node, "rotation_preset", "none");
+            setWidget(node, "angle_degrees", (a + 90) % 360);
+            st.vals = values(node);
+            st.applyOrientation();
+            st.flash("Поворот: " + ((a + 90) % 360) + "°");
+            return true;
+        }
         if (k === "m" || k === "ь") {
             st.overlay = !st.overlay;
             node.properties.agsoft_overlay = st.overlay;
@@ -2102,6 +3081,7 @@ function attach(node, kind) {
     if (bFrame) bFrame.addEventListener("click", () => st.frameFromCrop());
     if (bReset) bReset.addEventListener("click", () => st.toMaskMode());
     if (bPaint) bPaint.addEventListener("click", () => st.togglePaint());
+    if (bThumbs) bThumbs.addEventListener("click", () => openThumbs(node));
     if (bErase) bErase.addEventListener("click", () => {
         st.erase = !st.erase;
         st.updateInfo();
@@ -2143,58 +3123,28 @@ function attach(node, kind) {
         st.persistSize();
         node.setDirtyCanvas(true, true);
     });
-
-    // Upload / drop feeds the node itself when no Load Image is connected: the
-    // image input is optional, so the file lands in this node's image_name combo.
-    // Загрузка / дроп кормит саму ноду, когда Load Image не подключён: вход image
-    // опционален, поэтому файл попадает в комбо image_name этой ноды.
     if (bUp) bUp.addEventListener("click", () => {
-        getFileInput((file) => st.doUpload(file)).click();
+        getFileInput((file) => uploadToNode(node, file)).click();
     });
 
-    st.doUpload = async (file) => {
-        const src = upstreamImage(node);
-        st.flash("📤 Загрузка...");
-        try {
-            const data = await uploadFile(file);
-            if (!data || !data.name) throw new Error("no name");
-            if (src && src.loader && src.widget) {
-                const vals = src.widget.options && src.widget.options.values;
-                if (Array.isArray(vals) && !vals.includes(data.name)) vals.push(data.name);
-                src.widget.value = data.name;
-                if (typeof src.widget.callback === "function") src.widget.callback(data.name);
-                src.loader.setDirtyCanvas(true, true);
-            } else {
-                const own = (node.widgets || []).find((w) => w.name === "image_name");
-                if (own) {
-                    const vals = own.options && own.options.values;
-                    if (Array.isArray(vals) && !vals.includes(data.name)) vals.push(data.name);
-                    own.value = data.name;
-                    if (typeof own.callback === "function") own.callback(data.name);
-                }
-            }
-            st.loadImage(api.apiURL("/view?filename=" + encodeURIComponent(data.name) + "&type=input"), 0, 0);
-            st.flash("✅ Загружено");
-        } catch (e) {
-            console.warn("[AGSoft Inpaint] upload failed:", e);
-            st.flash("❌ Загрузка не удалась");
-        }
-    };
-
     st.loadImage = (url, realW, realH) => {
+        const seq = ++st.loadSeq;
         const im = new Image();
         im.onload = () => {
-            st.img = im;
-            st.setImageSize(realW || im.naturalWidth, realH || im.naturalHeight);
-            st.maskDirty = true;
-            st.boxKey = "";
-            st.refreshMaskBox(true);
-            st.updateInfo();
-            st.applyLayout();
-            st.resizeCanvas();
+            if (seq !== st.loadSeq) return;
+            st.rawImg = im;
+            st.rawW = Math.max(0, Math.round(num(realW, 0))) || im.naturalWidth;
+            st.rawH = Math.max(0, Math.round(num(realH, 0))) || im.naturalHeight;
+            // node.imgs stays real so MaskEditor and the node menu keep working.
+            // node.imgs остаётся настоящим: MaskEditor и меню ноды продолжают работать.
+            node.imgs = [im];
+            node.imageIndex = 0;
+            st.applyOrientation();
         };
         im.onerror = () => {
+            if (seq !== st.loadSeq) return;
             console.debug("[AGSoft Inpaint] preview image failed:", url);
+            st.rawImg = null;
             st.img = null;
             st.updateInfo();
             st.draw();
@@ -2216,36 +3166,70 @@ function attach(node, kind) {
         im.src = url;
     };
 
-    // Own source preview: combo image_name is served by /view?type=input; an
-    // absolute custom_path is read by the server on Queue, so before the run we
-    // only announce it and let the server preview take over afterwards.
-    // Превью своего источника: комбо image_name отдаётся через /view?type=input;
-    // абсолютный custom_path читает сервер на Queue, поэтому до прогона только
-    // сообщаем о нём, а после прогона превью приходит с сервера.
+    // Source key mirrors the Python src_key, so a previous run cannot swap the
+    // preview under a newly chosen source.
+    // Ключ источника зеркалит src_key Python, поэтому прошлый прогон не подменит
+    // превью под только что выбранным источником.
     st.sourceKey = () => {
+        if (linkedNames(node).has("image")) return "tensor";
         const cp = String(st.vals.custom_path || "").trim();
-        const name = String(st.vals.image_name || "").trim();
-        return cp ? "path:" + cp : (name ? "name:" + name : "");
+        if (cp) return cp;
+        return String(st.vals.image_name || "");
     };
 
-    st.loadOwnSource = () => {
+    st.schedulePath = () => {
+        window.clearTimeout(st.pathTimer);
+        st.pathTimer = window.setTimeout(() => {
+            st.pathTimer = null;
+            safe(() => st.requestPath(), "path preview");
+        }, PATH_DEBOUNCE_MS);
+    };
+
+    st.requestPath = async () => {
+        const cp = String(st.vals.custom_path || "").trim();
+        if (!cp) {
+            st.refreshSource();
+            return;
+        }
+        const seq = ++st.pathSeq;
+        try {
+            const r = await fetch(api.apiURL("/agsoft/inpaint/ensure_preview"), {
+                method: "POST", headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ custom_path: cp }),
+            });
+            if (seq !== st.pathSeq) return;
+            if (!r.ok) {
+                st.rawImg = null;
+                st.img = null;
+                st.updateInfo();
+                st.draw();
+                st.flash("📂 Не найдено или не изображение");
+                return;
+            }
+            const d = await r.json();
+            st.loadImage(viewUrl(d.image, Date.now()), num(d.width, 0), num(d.height, 0));
+        } catch (e) {
+            console.warn("[AGSoft Inpaint] preview request failed:", e);
+            if (seq === st.pathSeq) st.flash("❌ Запрос превью не удался");
+        }
+    };
+
+    st.refreshSource = () => {
+        if (linkedNames(node).has("image")) return;
         const cp = String(st.vals.custom_path || "").trim();
         if (cp) {
-            st.img = null;
-            st.updateInfo();
-            st.draw();
-            st.flash("📂 custom_path задан — превью появится после Queue");
+            st.schedulePath();
             return;
         }
         const name = String(st.vals.image_name || "").trim();
         if (name) {
-            const parts = name.split("/");
-            const file = parts.pop();
-            const sub = parts.join("/");
-            const url = "/view?filename=" + encodeURIComponent(file) + "&type=input"
-                + (sub ? "&subfolder=" + encodeURIComponent(sub) : "");
-            st.loadImage(api.apiURL(url), 0, 0);
+            st.loadImage(viewUrl(name, Date.now()), 0, 0);
+            return;
         }
+        st.rawImg = null;
+        st.img = null;
+        st.updateInfo();
+        st.draw();
     };
 
     st.poll = async () => {
@@ -2260,8 +3244,8 @@ function attach(node, kind) {
                     st.waiting = !!data.waiting;
                     st.updateInfo();
                 }
+                if (String(data.source || "") !== st.sourceKey()) return;
                 st.maskSrc = String(data.mask_src || "none");
-                st.setImageSize(data.w, data.h);
                 if (data.stamp !== st.stamp) {
                     st.stamp = data.stamp;
                     st.loadImage(api.apiURL(data.image), data.w, data.h);
@@ -2306,6 +3290,12 @@ function attach(node, kind) {
                 if (typeof w.callback === "function") safe(() => w.callback(want), "grid snap");
                 snapped = true;
             }
+        }
+        const aw = (node.widgets || []).find((x) => x.name === "angle_degrees");
+        if (aw && aw.options && aw.__agi_angle !== true) {
+            aw.__agi_angle = true;
+            aw.options.step = 10;
+            aw.options.step2 = 1;
         }
         if (snapped) {
             st.vals = values(node);
@@ -2357,43 +3347,80 @@ function attach(node, kind) {
         } else if (String(v.color_match) === "off") {
             hide.add("color_strength");
         }
+        if (kind !== "stitch" && String(v.rotation_preset || "none") !== "none") {
+            hide.add("angle_degrees");
+        }
         let changed = false;
         for (const w of node.widgets || []) {
-            if (w === st.dw) continue;
+            if (w === st.dw || w === st.uploadBtn) continue;
+            // The upload row is an action, not a parameter: it stays reachable.
+            // Ряд загрузки — действие, а не параметр: он остаётся доступным.
+            if (isUploadButton(w)) {
+                setHidden(w, false);
+                continue;
+            }
             const want = hide.has(w.name) && !linked.has(w.name);
             if (w.__agi_hidden !== want) changed = true;
             w.__agi_hidden = want;
             setHidden(w, want);
             if (w.name === "$$canvas-image-preview") setHidden(w, true);
         }
+        if (st.uploadBtn) {
+            const hasCore = (node.widgets || []).some((w) => w !== st.uploadBtn && isUploadButton(w));
+            setHidden(st.uploadBtn, hasCore);
+        }
         if (changed && st.ready) st.ensureMinHeight();
     };
 
     st.checkSignature = () => {
-        const sig = JSON.stringify(values(node));
+        st.vals = values(node);
+        if (kind !== "stitch") {
+            // A new file in the combo (upload, picker, MaskEditor) must win over
+            // a leftover custom_path, otherwise the node would read the old file.
+            // Новый файл в комбо (загрузка, эскизы, MaskEditor) важнее остаточного
+            // custom_path, иначе нода читала бы старый файл.
+            const nameNow = String(st.vals.image_name || "");
+            if (nameNow !== st.lastImageName) {
+                st.lastImageName = nameNow;
+                if (String(st.vals.custom_path || "").trim()) {
+                    setWidget(node, "custom_path", "");
+                    st.vals = values(node);
+                }
+                st.stamp = 0;
+                st.lastSrcKey = "";
+                st.pathSeq++;
+            }
+        }
+        const sig = JSON.stringify(st.vals);
         if (sig === st.lastSig) return;
         st.lastSig = sig;
-        st.vals = values(node);
+        if (kind !== "stitch") {
+            const a = ((resolveAngle(st.vals) % 360) + 360) % 360;
+            const okey = a + "|" + String(st.vals.flip_mode || "none")
+                + "|" + st.rawW + "x" + st.rawH;
+            if (st.rawImg && okey !== st.orientKey) {
+                st.applyOrientation();
+            }
+        }
         st.updateInfo();
         st.draw();
         if (kind === "stitch") return;
-        const src = upstreamImage(node);
-        if (src) {
-            if (st.lastSrcKey !== "upstream") {
-                st.lastSrcKey = "upstream";
-                st.loadImage(src.url, 0, 0);
-            }
-            return;
-        }
         const key = st.sourceKey();
-        if (key && key !== st.lastSrcKey) {
+        if (key !== st.lastSrcKey) {
             st.lastSrcKey = key;
-            st.loadOwnSource();
+            st.stamp = 0;
+            if (key === "tensor") {
+                const src = upstreamImage(node);
+                if (src) st.loadImage(src.url, 0, 0);
+            } else {
+                st.refreshSource();
+            }
         }
     };
 
     let dragDepth = 0;
-    const hasFiles = (e) => e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files");
+    const hasFiles = (e) => e.dataTransfer
+        && Array.from(e.dataTransfer.types || []).some((t) => t === "Files" || t.startsWith("text/"));
     panel.addEventListener("dragenter", (e) => {
         if (!hasFiles(e)) return;
         e.preventDefault();
@@ -2416,15 +3443,28 @@ function attach(node, kind) {
     panel.addEventListener("drop", (e) => {
         dragDepth = 0;
         st.dragOver = false;
-        const files = e.dataTransfer && e.dataTransfer.files ? Array.from(e.dataTransfer.files) : [];
+        const data = readTransfer(e.dataTransfer);
         st.updateInfo();
-        if (!files.length) return;
+        if (!data.files.length && !data.texts.length) return;
         e.preventDefault();
         e.stopPropagation();
-        const file = files[0];
-        if (file.type && file.type.startsWith("image/")) st.doUpload(file);
-        else st.flash("❌ Только изображения");
+        applyTransfer(node, data);
     });
+
+    // Fallback upload row: older frontends ignore image_upload on optional
+    // inputs, so the node provides its own row with the same label.
+    // Резервный ряд загрузки: старые фронтенды игнорируют image_upload у
+    // опциональных входов, поэтому нода даёт свой ряд с той же подписью.
+    if (kind !== "stitch" && !(node.widgets || []).some(isUploadButton)) {
+        const btn = node.addWidget("button", UPLOAD_LABEL, "image", () => {
+            getFileInput((file) => uploadToNode(node, file)).click();
+        });
+        if (btn) {
+            btn.serialize = false;
+            btn.__agiUpload = true;
+            st.uploadBtn = btn;
+        }
+    }
 
     const dw = node.addDOMWidget("agsoft_inpaint", "AGSOFT_INPAINT", panel, {
         serialize: false,
@@ -2441,6 +3481,7 @@ function attach(node, kind) {
     const origResize = node.onResize;
     node.onResize = function () {
         if (origResize) origResize.apply(this, arguments);
+        if (st.layoutBusy) return;
         st.applyLayout();
         st.resizeCanvas();
         st.persistSize();
@@ -2451,6 +3492,14 @@ function attach(node, kind) {
         st.lastClassicDraw = Date.now();
         if (origDraw) origDraw.apply(this, arguments);
         if (this.flags && this.flags.collapsed) return;
+        if (st.dropHover) {
+            c.save();
+            c.strokeStyle = "#7fd4ff";
+            c.lineWidth = 2;
+            c.setLineDash([6, 4]);
+            c.strokeRect(1, 1, this.size[0] - 2, this.size[1] - 2);
+            c.restore();
+        }
         const th = (window.LiteGraph && window.LiteGraph.NODE_TITLE_HEIGHT) || 30;
         const x = this.size[0] - 18;
         const y = -th + th / 2;
@@ -2480,6 +3529,16 @@ function attach(node, kind) {
         return origDown ? origDown.apply(this, arguments) : false;
     };
 
+    const origConn = node.onConnectionsChange;
+    node.onConnectionsChange = function () {
+        const r = origConn ? origConn.apply(this, arguments) : undefined;
+        st.lastSig = "";
+        st.lastSrcKey = "";
+        st.applyVisibility();
+        st.checkSignature();
+        return r;
+    };
+
     const origConfigure = node.onConfigure;
     node.onConfigure = function () {
         const r = origConfigure ? origConfigure.apply(this, arguments) : undefined;
@@ -2492,6 +3551,12 @@ function attach(node, kind) {
         st.strokes = Array.isArray(props.agsoft_strokes) ? props.agsoft_strokes : [];
         st.maskDirty = true;
         st.boxKey = "";
+        st.lastSig = "";
+        st.lastSrcKey = "";
+        st.stamp = 0;
+        // A loaded workflow may legitimately hold both a path and a combo name.
+        // Загруженный воркфлоу может законно хранить и путь, и имя в комбо.
+        st.lastImageName = String(values(node).image_name || "");
         const cw = (node.widgets || []).find((w) => w.name === "crop_coords");
         if (cw) {
             try {
@@ -2521,8 +3586,13 @@ function attach(node, kind) {
         }
         st.timers.push(window.setTimeout(() => {
             st.ready = true;
+            st.applyLayout();
             if (st.strokes.length) st.exportPaint();
         }, RESTORE_LOCK_MS));
+        st.timers.push(window.setTimeout(() => safe(() => {
+            st.vals = values(node);
+            st.checkSignature();
+        }, "restore source"), 30));
         return r;
     };
 
@@ -2536,9 +3606,13 @@ function attach(node, kind) {
                 drag.target = "";
             }
         }, "drag");
+        safe(() => { if (thumbDialog && thumbDialog.node === node) closeThumbs(); }, "picker");
+        safe(() => dropHeaderHelp(st), "header help");
         for (const t of st.timers) safe(() => window.clearTimeout(t), "timer");
         safe(() => window.clearTimeout(st.liveTimer), "live timer");
         safe(() => window.clearTimeout(st.flashTimer), "flash timer");
+        safe(() => window.clearTimeout(st.pathTimer), "path timer");
+        safe(() => { st.loadSeq++; st.pathSeq++; }, "sequences");
         safe(() => { if (st.ro) st.ro.disconnect(); }, "ro");
         safe(() => st.persistSize(), "size persist");
         if (origRemoved) return origRemoved.apply(this, arguments);
@@ -2549,9 +3623,68 @@ function attach(node, kind) {
     for (const w of node.widgets || []) {
         if (w.name === "$$canvas-image-preview") setHidden(w, true);
         if (MARGIN_WIDGETS.includes(w.name) || CANVAS_WIDGETS.includes(w.name)) continue;
+        if (STEP_SKIP.includes(w.name)) continue;
         if (w.type === "number" && w.options && !Number.isFinite(Number(w.options.step2))) {
             const step = Number(w.options.step) > 0 ? Number(w.options.step) / 10 : 1;
             w.options.step2 = step > 0 ? step : 1;
+        }
+    }
+
+    // image_name widget: the edges step through files, the middle opens the picker.
+    // Виджет image_name: края листают файлы, середина открывает окно эскизов.
+    if (kind !== "stitch") {
+        const combo = (node.widgets || []).find((w) => w.name === "image_name");
+        if (combo && !combo.__agiPicker) {
+            combo.__agiPicker = true;
+            const localX = (options) => {
+                const canvas = app.canvas;
+                const ev = options && options.e ? options.e
+                    : (options && options.event ? options.event : options);
+                if (canvas && ev && typeof ev.clientX === "number"
+                    && typeof canvas.convertEventToCanvasOffset === "function") {
+                    const off = canvas.convertEventToCanvasOffset(ev);
+                    return off[0] - node.pos[0];
+                }
+                if (canvas && canvas.graph_mouse) return canvas.graph_mouse[0] - node.pos[0];
+                return node.size[0] / 2;
+            };
+            const step = (dir) => {
+                const vals = (combo.options && combo.options.values) || combo.values;
+                if (!Array.isArray(vals) || !vals.length) return;
+                const cur = vals.indexOf(combo.value);
+                const start = cur < 0 ? 0 : cur;
+                const next = vals[(start + dir + vals.length) % vals.length];
+                combo.value = next;
+                if (typeof combo.callback === "function") combo.callback(next, app.canvas, node);
+                node.setDirtyCanvas(true, true);
+            };
+            const act = (x) => {
+                const now = Date.now();
+                if (now - num(combo.__agiClickAt, 0) < CLICK_GUARD_MS) return true;
+                combo.__agiClickAt = now;
+                if (x < COMBO_ZONE) { step(-1); return true; }
+                if (x > node.size[0] - COMBO_ZONE) { step(1); return true; }
+                return openThumbs(node);
+            };
+            const prevClick = combo.onClick;
+            combo.onClick = function (options) {
+                if (act(localX(options))) return true;
+                return prevClick ? prevClick.apply(this, arguments) : false;
+            };
+            const prevMouse = combo.mouse;
+            combo.mouse = function (event, pos) {
+                const x = Array.isArray(pos) ? num(pos[0], 0) : localX(event);
+                if (act(x)) return true;
+                return prevMouse ? prevMouse.apply(this, arguments) : false;
+            };
+            // The native upload row writes the combo without a tick: react at once.
+            // Нативный ряд загрузки пишет комбо без тика: реагируем сразу.
+            const prevCb = combo.callback;
+            combo.callback = function () {
+                if (prevCb) prevCb.apply(this, arguments);
+                st.vals = values(node);
+                safe(() => st.checkSignature(), "combo change");
+            };
         }
     }
 
@@ -2572,18 +3705,17 @@ function attach(node, kind) {
     st.timers.push(window.setTimeout(() => safe(() => {
         st.initSize(INITIAL_EXTRA);
         st.resizeCanvas();
+        syncHeaderHelp(st);
     }, "init size"), 0));
     if (kind !== "stitch") {
-        const src = upstreamImage(node);
-        if (src) {
-            st.lastSrcKey = "upstream";
-            st.loadImage(src.url, 0, 0);
-        } else {
-            const key = st.sourceKey();
-            if (key) {
-                st.lastSrcKey = key;
-                st.loadOwnSource();
-            }
+        st.vals = values(node);
+        const key = st.sourceKey();
+        st.lastSrcKey = key;
+        if (key === "tensor") {
+            const src = upstreamImage(node);
+            if (src) st.loadImage(src.url, 0, 0);
+        } else if (key) {
+            st.refreshSource();
         }
     }
     node.setDirtyCanvas(true, true);
