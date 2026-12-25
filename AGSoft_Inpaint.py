@@ -4,7 +4,7 @@ AGSoft_Inpaint.py
 🖼️✂️AGSoft Inpaint Crop   — подготовка области к inpaint / outpaint.
 🖼️↔️AGSoft Outpaint      — расширение холста вокруг изображения.
 🖼️🧵AGSoft Inpaint Stitch — склейка результата с оригиналом без потери пикселей.
-Версия / Version: v12.25r2
+Версия / Version: v12.25r3
 Автор / Author: AGSoft
 Дата / Date: 25.12.2026
 Описание / Description:
@@ -18,8 +18,12 @@ EN:
     The source is oriented before any geometry: rotate (angle_degrees or a
     rotation_preset) then flip (horizontal / vertical). The input mask and the
     context mask follow the same transform, so the box, the canvas and the
-    stitcher all live in one oriented space. A mask painted with the brush is
-    authored on the oriented preview and is used as is.
+    stitcher all live in one oriented space.
+    The panel preview is published UNORIENTED together with the angle and flip
+    that the run used: the client owns the orientation and applies it exactly
+    once, so a reset to 0 immediately shows the straight picture instead of a
+    stale rotated frame. The paint mask is published in the oriented space and
+    is labelled with its own orientation.
     The mask can be painted inside the node; the strokes live on the server per
     node id and replace the connected mask until cleared. That painted mask is
     not a graph input, so IS_CHANGED folds its fingerprint into the cache key,
@@ -43,8 +47,12 @@ RU:
     Источник ориентируется до всякой геометрии: поворот (angle_degrees или
     rotation_preset), затем отражение (horizontal / vertical). Входная маска и
     context mask идут тем же преобразованием, поэтому кадр, холст и stitcher
-    живут в одном ориентированном пространстве. Маска, нарисованная кистью,
-    создаётся на ориентированном превью и используется как есть.
+    живут в одном ориентированном пространстве.
+    Превью панели публикуется НЕориентированным вместе с углом и отражением,
+    которые использовал прогон: ориентацией владеет клиент и применяет её ровно
+    один раз, поэтому сброс в 0 сразу показывает ровную картинку, а не залипший
+    повёрнутый кадр. Маска покраски публикуется в ориентированном пространстве
+    и помечена своей ориентацией.
     Маску можно рисовать прямо в ноде; штрихи хранятся на сервере по id ноды и
     заменяют подключённую маску, пока их не очистят. Нарисованная маска не
     является входом графа, поэтому IS_CHANGED подмешивает её отпечаток в ключ
@@ -59,18 +67,18 @@ RU:
     генерирует уменьшенные WebP-эскизы с кэшем в temp, импортирует картинку из
     output/temp в input и делает внешний custom_path доступным для просмотра.
 Возможности / Features:
-⚡ Upload row on image_name: pick a file from disk without leaving the node.
-   Ряд загрузки у image_name: выбрать файл с диска, не выходя из ноды.
+⚡ Unoriented preview + angle/flip in the state: the client rotates exactly once.
+   Неориентированное превью + угол/отражение в состоянии: клиент крутит один раз.
 ⚡ Rotate + flip before geometry: image, mask and context stay in sync.
    Поворот + отражение до геометрии: картинка, маска и контекст не расходятся.
+⚡ Upload row on image_name: pick a file from disk without leaving the node.
+   Ряд загрузки у image_name: выбрать файл с диска, не выходя из ноды.
 ⚡ Thumbnail picker backend: input/output listing, cached WebP, import to input.
    Бэкенд эскизов: списки input/output, кэш WebP, импорт в input.
 ⚡ Own image source: connected tensor > custom_path > image_name combo.
    Свой источник картинки: подключённый тензор > custom_path > комбо image_name.
 ⚡ One grid multiple_of 1..256 (default 8) for parameter arrows and frame handles.
    Единая сетка multiple_of 1..256 (по умолчанию 8) для стрелок параметров и ручек рамки.
-⚡ Mask highlight never covers the new margins; off by default in Outpaint.
-   Подсветка маски не закрывает новые поля; в Outpaint выключена по умолчанию.
 ⚡ Every IMAGE output is a real tensor: a cached graph cannot crash Save Image.
    Каждый IMAGE-выход — настоящий тензор: кэш графа не роняет Save Image.
 """
@@ -121,7 +129,7 @@ except Exception:
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-# print("[AGSoft Inpaint] v12.25r2 loaded (native upload row on image_name)")
+# print("[AGSoft Inpaint] v12.25r3 loaded (unoriented preview contract + rotate handle support)")
 
 NAMESPACE = "agsoft_inpaint"
 ALGO_SALT = "ags-inpaint-9"
@@ -219,31 +227,45 @@ HELP: Dict[str, Any] = {
             },
             {
                 "h": "Rotate and flip / Поворот и отражение",
-                "en": "angle_degrees rotates counter-clockwise, rotation_preset overrides it with a "
-                      "quick 90 / 180 / 270 / 360. flip_mode mirrors horizontally or vertically. The "
-                      "order is rotate then flip, applied to the picture, the input mask and the "
-                      "context mask before any geometry, so the frame, the canvas and the stitcher "
-                      "all match. A brush mask is painted on the oriented preview and is not "
-                      "transformed again.",
-                "ru": "angle_degrees поворачивает против часовой стрелки, rotation_preset перебивает "
-                      "его быстрыми 90 / 180 / 270 / 360. flip_mode отражает по горизонтали или "
-                      "вертикали. Порядок: поворот, затем отражение; применяется к картинке, входной "
-                      "маске и context mask до всякой геометрии, поэтому рамка, холст и stitcher "
-                      "совпадают. Маска кисти рисуется на ориентированном превью и повторно не "
-                      "преобразуется.",
+                "en": "Drag the round handle above the picture to straighten it: 1 degree steps, "
+                      "Shift snaps to 15, right angles are magnetic within 2 degrees (Alt disables "
+                      "the magnet). angle_degrees rotates counter-clockwise, rotation_preset "
+                      "overrides it with a quick 90 / 180 / 270 / 360, flip_mode mirrors. The order "
+                      "is rotate then flip, applied before any geometry, so the frame, the canvas "
+                      "and the stitcher all match. Q rotates by 90, H cycles the flip.",
+                "ru": "Тяните круглую ручку над картинкой, чтобы выровнять её: шаг 1 градус, Shift "
+                      "привязывает к 15, прямые углы намагничены в пределах 2 градусов (Alt "
+                      "отключает магнит). angle_degrees крутит против часовой, rotation_preset "
+                      "перебивает его быстрыми 90 / 180 / 270 / 360, flip_mode отражает. Порядок: "
+                      "поворот, затем отражение, до всякой геометрии, поэтому рамка, холст и "
+                      "stitcher совпадают. Q поворачивает на 90, H переключает отражение.",
+            },
+            {
+                "h": "Preview and reset / Превью и сброс",
+                "en": "The server sends the UNROTATED frame plus the angle and flip of the run, and "
+                      "the node applies them once. Setting the angle back to 0 straightens the "
+                      "preview immediately - no stale rotated picture and no need to re-upload the "
+                      "file. The mask preview is re-projected to the current orientation, so it "
+                      "never lags behind the picture.",
+                "ru": "Сервер отдаёт НЕповёрнутый кадр плюс угол и отражение прогона, а нода "
+                      "применяет их один раз. Возврат угла в 0 сразу выпрямляет превью — без "
+                      "залипшей повёрнутой картинки и без повторной загрузки файла. Превью маски "
+                      "перепроецируется в текущую ориентацию и не отстаёт от картинки.",
             },
             {
                 "h": "Canvas mode / Режим холста",
                 "en": "Turn on outpaint and set crop_scope = canvas. The blue frame on the preview IS "
                       "the output canvas: drag a corner or an edge to resize it, drag the middle to "
                       "move the picture inside. The badges show the growth per side and the final "
-                      "size; extend_left/right/top/bottom update live. For a dedicated canvas "
-                      "workflow use the AGSoft Outpaint node.",
+                      "size; extend_left/right/top/bottom update live. Grabbing a handle first "
+                      "freezes the current geometry into the margins, so the frame no longer jumps "
+                      "when a ratio preset or a typed size was active.",
                 "ru": "Включите outpaint и выберите crop_scope = canvas. Синяя рамка на превью — это и "
                       "есть выходной холст: тяните угол или грань, чтобы изменить размер, тяните "
                       "середину, чтобы переместить картинку внутри. Бейджи показывают прирост по "
                       "сторонам и итоговый размер; параметры extend_left/right/top/bottom обновляются "
-                      "на лету. Для отдельной работы с холстом используйте ноду AGSoft Outpaint.",
+                      "на лету. Захват ручки сначала фиксирует текущую геометрию в отступах, поэтому "
+                      "рамка больше не прыгает после пресета пропорций или заданного размера.",
             },
             {
                 "h": "One grid: multiple_of / Единая сетка: multiple_of",
@@ -261,22 +283,22 @@ HELP: Dict[str, Any] = {
                 "en": "The button rows under the panel: ratios pad the canvas to a preset aspect, snap "
                       "aligns the picture to an edge (center / top / bottom / left / right) or "
                       "collapses an excess margin (fit W / fit H). Dragging the frame turns the chosen "
-                      "ratio off.",
+                      "ratio off without changing the size you already see.",
                 "ru": "Ряды кнопок под панелью: пропорции подгоняют холст под выбранное соотношение "
                       "сторон, привязка выравнивает картинку по краю (по центру / сверху / снизу / "
                       "слева / справа) или убирает лишнее поле (fit W / fit H). Перетаскивание рамки "
-                      "отключает выбранное соотношение.",
+                      "отключает выбранное соотношение, не меняя уже видимый размер.",
             },
             {
                 "h": "Fill and palette / Заливка и палитра",
                 "en": "fill_mode defaults to color: the new margins get a flat colour, which most "
-                      "outpaint LoRAs expect (black by default). Pick one of the 24 swatches in the "
-                      "panel or type a hex into fill_color. Other modes: edge stretches the border "
-                      "pixels, reflect and mirror continue the structure, edge_average uses the mean "
-                      "colour of each side, blur stretches and blurs the border.",
+                      "outpaint LoRAs expect (black by default). Pick a swatch in the panel or type a "
+                      "hex into fill_color. Other modes: edge stretches the border pixels, reflect "
+                      "and mirror continue the structure, edge_average uses the mean colour of each "
+                      "side, blur stretches and blurs the border.",
                 "ru": "fill_mode по умолчанию color: новые поля заливаются ровным цветом — этого ждёт "
-                      "большинство outpaint-LoRA (по умолчанию чёрный). Выберите один из 24 образцов в "
-                      "панели или впишите hex в fill_color. Другие режимы: edge растягивает крайние "
+                      "большинство outpaint-LoRA (по умолчанию чёрный). Выберите образец в панели "
+                      "или впишите hex в fill_color. Другие режимы: edge растягивает крайние "
                       "пиксели, reflect и mirror продолжают структуру, edge_average берёт средний цвет "
                       "каждой стороны, blur растягивает и размывает край.",
             },
@@ -285,11 +307,14 @@ HELP: Dict[str, Any] = {
                 "en": "mask - the mask defines what is repainted and the cut-out is built around it "
                       "with padding. frame - the drawn frame is the cut-out window; the whole frame is "
                       "repainted, or only the mask inside it when a mask exists. In region scope the "
-                      "cyan frame is edited, in canvas scope the blue canvas frame is edited.",
+                      "cyan frame is edited, in canvas scope the blue canvas frame is edited. The "
+                      "green badge always shows the ALIGNED cut-out size, the same number as the "
+                      "status line.",
                 "ru": "mask — маска задаёт, что перерисовывать, а кадр обрезки строится вокруг неё с "
                       "отступом. frame — нарисованная рамка служит окном обрезки; перерисовывается вся "
                       "рамка, а при наличии маски — только маска внутри неё. В режиме region правится "
-                      "голубая рамка, в режиме canvas — синяя рамка холста.",
+                      "голубая рамка, в режиме canvas — синяя рамка холста. Зелёный бейдж всегда "
+                      "показывает ВЫРОВНЕННЫЙ размер кадра — то же число, что в строке статуса.",
             },
             {
                 "h": "Mask highlight / Подсветка маски",
@@ -304,16 +329,19 @@ HELP: Dict[str, Any] = {
                       "работает кисть, подсветка включается сама, чтобы штрих был виден.",
             },
             {
-                "h": "Painting and Queue / Рисование маски и запуск",
+                "h": "Painting and rotation / Рисование и поворот",
                 "en": "Brush button: left drag paints, right drag or Alt erases, SIZE and SOFT are the "
                       "sliders, wheel with Alt changes size, [ and ] size, - and = softness, Ctrl+Z "
-                      "undo, the bin clears. A painted mask replaces the connected mask until cleared. "
-                      "Press Queue after painting: the mask is part of the cache key.",
+                      "undo, the bin clears. Strokes remember the orientation they were painted in "
+                      "and are re-projected when you rotate or flip, so the mask turns WITH the "
+                      "picture instead of stretching. Press Queue after painting: the mask is part "
+                      "of the cache key.",
                 "ru": "Кнопка кисти: левая кнопка рисует, правая или Alt стирает, SIZE и SOFT — "
                       "ползунки размера и мягкости, колесо с Alt меняет размер, [ и ] — размер, - и = "
-                      "— мягкость, Ctrl+Z — отмена, корзина очищает. Нарисованная маска заменяет "
-                      "подключённую, пока её не очистят. После рисования нажмите Queue: маска входит в "
-                      "ключ кэша, поэтому нода действительно пересчитывается.",
+                      "— мягкость, Ctrl+Z — отмена, корзина очищает. Штрихи помнят ориентацию, в "
+                      "которой нарисованы, и перепроецируются при повороте или отражении, поэтому "
+                      "маска поворачивается ВМЕСТЕ с картинкой, а не растягивается. После рисования "
+                      "нажмите Queue: маска входит в ключ кэша.",
             },
             {
                 "h": "Size / Размер",
@@ -370,14 +398,17 @@ HELP: Dict[str, Any] = {
             },
             {
                 "h": "Rotate and flip / Поворот и отражение",
-                "en": "angle_degrees rotates counter-clockwise, rotation_preset overrides it, flip_mode "
-                      "mirrors the picture. Rotate happens before flip and before the canvas is built, "
-                      "so the margins and the badges describe the oriented picture. The input mask "
-                      "follows the same transform; a brush mask is already painted on it.",
-                "ru": "angle_degrees поворачивает против часовой стрелки, rotation_preset перебивает "
-                      "его, flip_mode отражает картинку. Поворот идёт до отражения и до построения "
-                      "холста, поэтому поля и бейджи описывают ориентированную картинку. Входная маска "
-                      "идёт тем же преобразованием; маска кисти уже нарисована на ней.",
+                "en": "Drag the round handle above the picture to straighten a scan: 1 degree steps, "
+                      "Shift snaps to 15, right angles are magnetic (Alt disables the magnet). "
+                      "angle_degrees rotates counter-clockwise, rotation_preset overrides it, flip_mode "
+                      "mirrors. Rotate happens before flip and before the canvas is built, so the "
+                      "margins and the badges describe the oriented picture. Resetting the angle to 0 "
+                      "straightens the preview at once.",
+                "ru": "Тяните круглую ручку над картинкой, чтобы выровнять скан: шаг 1 градус, Shift "
+                      "привязывает к 15, прямые углы намагничены (Alt отключает магнит). "
+                      "angle_degrees крутит против часовой, rotation_preset перебивает его, flip_mode "
+                      "отражает. Поворот идёт до отражения и до построения холста, поэтому поля и "
+                      "бейджи описывают ориентированную картинку. Сброс угла в 0 сразу выпрямляет превью.",
             },
             {
                 "h": "Two ways to size the canvas / Два способа задать размер холста",
@@ -385,14 +416,14 @@ HELP: Dict[str, Any] = {
                       "automatically from the anchor (center splits padding evenly, left aligns the "
                       "image to the left edge, etc.). 2) Leave the sizes at 0 and drag the blue frame "
                       "on the preview, or set margins manually via extend_left/right/top/bottom. "
-                      "Dragging the frame resets typed sizes to 0, so manual mouse adjustments always "
-                      "take priority.",
+                      "Grabbing a handle freezes the geometry you already see into the margins and "
+                      "only then releases the typed size and the ratio, so the frame does not jump.",
                 "ru": "1) Укажите canvas_width / canvas_height и выберите якорь (anchor): поля "
                       "рассчитаются автоматически (center делит отступы пополам, left прижимает "
                       "картинку к левому краю и т.д.). 2) Оставьте размеры равными 0 и тяните синюю "
                       "рамку на превью либо задайте отступы вручную через extend_left/right/top/bottom. "
-                      "Перетаскивание рамки сбрасывает введённые размеры в 0, поэтому ручная настройка "
-                      "мышью всегда имеет приоритет.",
+                      "Захват ручки фиксирует уже видимую геометрию в отступах и только потом снимает "
+                      "заданный размер и пропорцию, поэтому рамка не прыгает.",
             },
             {
                 "h": "Recipe 1024 -> 1536 / Рецепт: расширение с 1024 до 1536",
@@ -422,16 +453,16 @@ HELP: Dict[str, Any] = {
             },
             {
                 "h": "Inpainting inside the image / Дорисовка внутри исходной картинки",
-                "en": "Connect a MASK input or open the mask brush editor to mark extra areas inside "
-                      "the original image (such as a seam or an object near the edge). mask_expand "
-                      "expands or shrinks the mask, mask_blur softens edges, mask_invert inverts it, "
-                      "and mask_threshold cuts off faint semi-transparent haze. The newly added "
-                      "margins are always marked for inpainting, regardless of the user mask.",
-                "ru": "Подключите вход MASK или нарисуйте маску кистью в редакторе, чтобы отметить "
-                      "области внутри самого изображения (например, стык или объект у края). "
-                      "mask_expand расширяет или сужает маску, mask_blur размывает границы, mask_invert "
-                      "инвертирует, а mask_threshold отсекает слабые полутона. Новые поля попадают под "
-                      "перерисовку всегда, независимо от пользовательской маски.",
+                "en": "Connect a MASK input or paint with the brush to mark extra areas inside the "
+                      "original image (such as a seam or an object near the edge). mask_expand expands "
+                      "or shrinks the mask, mask_blur softens edges, mask_invert inverts it, and "
+                      "mask_threshold cuts off faint haze. Painted strokes follow the rotation. The "
+                      "newly added margins are always marked for inpainting, regardless of the mask.",
+                "ru": "Подключите вход MASK или нарисуйте маску кистью, чтобы отметить области внутри "
+                      "самого изображения (например, стык или объект у края). mask_expand расширяет "
+                      "или сужает маску, mask_blur размывает границы, mask_invert инвертирует, а "
+                      "mask_threshold отсекает слабые полутона. Нарисованные штрихи следуют за "
+                      "поворотом. Новые поля попадают под перерисовку всегда, независимо от маски.",
             },
             {
                 "h": "Mask highlight / Подсветка маски",
@@ -1741,8 +1772,8 @@ def _notify(uid: str, event: str) -> None:
 
 def _paint_source(uid: str, mask: Optional[torch.Tensor], n: int, ih: int, iw: int,
                   angle: int = 0, flip: str = "none") -> Tuple[torch.Tensor, str]:
-    """Painted strokes win; they already live in the oriented space.
-    Штрихи важнее; они уже в ориентированном пространстве."""
+    """Painted strokes win; the client re-projects them into the current orientation.
+    Штрихи важнее; клиент перепроецирует их в текущую ориентацию."""
     painted = _PAINT.get(uid) if uid else None
     if painted is not None:
         m = _resize_maps(painted[None], iw, ih)
@@ -1771,7 +1802,8 @@ def _cache_key(unique_id: Any, kwargs: Dict[str, Any]) -> str:
 
 
 def _write_crop_preview(uid: str, frame: torch.Tensor, mask: torch.Tensor) -> Tuple[int, int]:
-    """Frame + paint mask into temp, downscaled for the UI."""
+    """RAW frame + oriented paint mask into temp, each at its own scale.
+    СЫРОЙ кадр + ориентированная маска в temp, каждый в своём масштабе."""
     run = _run_dir("n" + uid)
     h, w = frame.shape[:2]
     scale = min(1.0, PREVIEW_MAX_SIDE / float(max(h, w)))
@@ -1779,7 +1811,12 @@ def _write_crop_preview(uid: str, frame: torch.Tensor, mask: torch.Tensor) -> Tu
     small = frame if scale >= 1.0 else _resize(frame, pw, ph, "bilinear")
     arr = (small[..., :3].numpy() * 255.0).round().clip(0, 255).astype(np.uint8)
     _save_atomic(Image.fromarray(arr, "RGB"), os.path.join(run, "frame.png"), "PNG")
-    m = mask if scale >= 1.0 else _resize_maps(mask[None], pw, ph)[0]
+    # The mask lives in the oriented space, so its size differs from the raw frame.
+    # Маска живёт в ориентированном пространстве, её размер отличается от сырого кадра.
+    mh, mw = mask.shape[:2]
+    mscale = min(1.0, PREVIEW_MAX_SIDE / float(max(mh, mw)))
+    mpw, mph = max(1, _iround(mw * mscale)), max(1, _iround(mh * mscale))
+    m = mask if mscale >= 1.0 else _resize_maps(mask[None], mpw, mph)[0]
     marr = (m.numpy() * 255.0).round().clip(0, 255).astype(np.uint8)
     _save_atomic(Image.fromarray(marr, "L"), os.path.join(run, "mask.png"), "PNG")
     return pw, ph
@@ -1787,18 +1824,24 @@ def _write_crop_preview(uid: str, frame: torch.Tensor, mask: torch.Tensor) -> Tu
 
 def _publish_state(uid: str, kind: str, img: torch.Tensor, paint: torch.Tensor,
                    mask_src: str, plan: Optional[Dict[str, Any]] = None,
-                   source: str = "") -> None:
-    """Write the panel preview and its state in one place for all nodes."""
+                   source: str = "", raw: Optional[torch.Tensor] = None,
+                   angle: int = 0, flip: str = "none") -> None:
+    """Publish the UNORIENTED frame plus the orientation the run used.
+    Публикует НЕориентированный кадр плюс ориентацию прогона."""
     if not uid:
         return
     try:
+        base = raw if raw is not None else img
         ih, iw = img.shape[1], img.shape[2]
-        pw, ph = _write_crop_preview(uid, img[0], paint[0])
+        rh, rw = base.shape[1], base.shape[2]
+        pw, ph = _write_crop_preview(uid, base[0], paint[0])
         token = uuid.uuid4().hex[:12]
         mbox = _mask_bbox(paint)
         state = {
-            "kind": kind, "waiting": False, "token": token, "w": iw, "h": ih,
-            "pw": pw, "ph": ph, "box": list(mbox) if mbox else None,
+            "kind": kind, "waiting": False, "token": token,
+            "w": rw, "h": rh, "ow": iw, "oh": ih, "pw": pw, "ph": ph,
+            "angle": int(angle) % 360, "flip": str(flip or "none"),
+            "box": list(mbox) if mbox else None,
             "mask_src": mask_src, "painted": uid in _PAINT,
             "paint_sig": _PAINT_SIG.get(uid, ""), "source": source,
             "image": f"/agsoft/inpaint/file?node_id={uid}&kind=frame&token={token}",
@@ -2040,10 +2083,12 @@ def _orientation_inputs() -> Dict[str, Any]:
             "Отражение ПОСЛЕ поворота и ДО геометрии: none / horizontal / vertical. "
             "Маска следует за картинкой.")}),
         "angle_degrees": ("INT", {"default": 0, "min": -360, "max": 360, "step": 1, "tooltip": _T(
-            "Rotation counter-clockwise, applied before the crop or the canvas. Right angles "
+            "Rotation counter-clockwise, applied before the crop or the canvas. Drag the round "
+            "handle above the picture to set it visually (Shift = 15 degrees). Right angles "
             "are lossless, other angles resample and expand the frame.",
-            "Поворот против часовой стрелки, до обрезки или холста. Прямые углы без потерь, "
-            "остальные ресемплируют и расширяют кадр.")}),
+            "Поворот против часовой стрелки, до обрезки или холста. Тяните круглую ручку над "
+            "картинкой, чтобы задать угол визуально (Shift = 15 градусов). Прямые углы без "
+            "потерь, остальные ресемплируют и расширяют кадр.")}),
         "rotation_preset": (ROTATION_PRESETS, {"default": "none", "tooltip": _T(
             "Quick angle; overrides angle_degrees.",
             "Быстрый угол; переопределяет angle_degrees.")}),
@@ -2075,14 +2120,14 @@ class AGSoft_Inpaint_Crop:
 
     DESCRIPTION = (
         "Cuts out the area around a mask or a frame, lets you paint the mask in the node, rotates "
-        "and flips the source before the geometry, and in canvas scope the on-canvas frame is "
-        "dragged on the multiple_of grid. The image input is optional: the upload row, image_name, "
-        "the thumbnail picker or custom_path feeds the node directly. "
-        "Press ? (top right) for the full guide.\n---\n"
+        "and flips the source before the geometry (drag the round handle to straighten a scan), "
+        "and in canvas scope the on-canvas frame is dragged on the multiple_of grid. The image "
+        "input is optional: the upload row, image_name, the thumbnail picker or custom_path feeds "
+        "the node directly. Press ? (top right) for the full guide.\n---\n"
         "Вырезает область по маске или рамке, маску можно рисовать прямо в ноде, источник "
-        "поворачивается и отражается до геометрии; в режиме canvas рамка холста перетаскивается "
-        "мышью по сетке multiple_of. Вход image опционален: ряд загрузки, image_name, окно эскизов "
-        "или custom_path кормит ноду напрямую. "
+        "поворачивается и отражается до геометрии (тяните круглую ручку, чтобы выровнять скан); "
+        "в режиме canvas рамка холста перетаскивается мышью по сетке multiple_of. Вход image "
+        "опционален: ряд загрузки, image_name, окно эскизов или custom_path кормит ноду напрямую. "
         "Нажмите ? (справа сверху) — подробное руководство."
     )
     CATEGORY = "AGSoft/Inpainting"
@@ -2153,16 +2198,18 @@ class AGSoft_Inpaint_Crop:
                 "Bottom margin, rounded to multiple_of; dragging the frame writes it live.",
                 "Нижнее поле, округляется по multiple_of; перетаскивание рамки меняет его сразу.")}),
             "fit_ratio": (["off"] + list(RATIOS.keys()), {"default": "off", "tooltip": _T(
-                "Pad the canvas to this aspect; dragging a handle sets it to off.",
-                "Дополнить холст до этого соотношения; перетаскивание ручки ставит off.")}),
+                "Pad the canvas to this aspect; dragging a handle freezes the current size "
+                "into the margins and then sets it to off.",
+                "Дополнить холст до этого соотношения; перетаскивание ручки фиксирует текущий "
+                "размер в отступах и затем ставит off.")}),
             "fill_mode": (FILL_MODES, {"default": "color", "tooltip": _T(
                 "How the new canvas area is filled. color is the default: a flat colour, which "
                 "outpaint LoRAs usually expect.",
                 "Чем заполняется новая область холста. По умолчанию color — ровный цвет, его "
                 "обычно ждут outpaint-LoRA.")}),
             "fill_color": ("STRING", {"default": "#000000", "tooltip": _T(
-                "Fill colour for fill_mode = color. The panel has a 24-swatch palette.",
-                "Цвет заливки для fill_mode = color. В панели есть палитра на 24 образца.")}),
+                "Fill colour for fill_mode = color. The panel has a colour palette.",
+                "Цвет заливки для fill_mode = color. В панели есть палитра цветов.")}),
             "upscale_mode": (UPSCALE_MODES, {"default": "disabled", "tooltip": _T(
                 "How the cut-out is rescaled for the model.",
                 "Как кадр масштабируется под разрешение модели.")}),
@@ -2265,9 +2312,9 @@ class AGSoft_Inpaint_Crop:
              image: Optional[torch.Tensor] = None,
              mask: Optional[torch.Tensor] = None, context_mask: Optional[torch.Tensor] = None,
              unique_id: Any = None) -> Tuple:
-        img = _resolve_image(image, custom_path, image_name)
+        raw = _resolve_image(image, custom_path, image_name)
         angle = _resolve_angle(angle_degrees, rotation_preset)
-        img = _orient(img, angle, flip_mode)
+        img = _orient(raw, angle, flip_mode)
         n, ih, iw, _ = img.shape
         dev = _device(device_mode)
         uid = str(unique_id) if unique_id is not None else ""
@@ -2297,7 +2344,7 @@ class AGSoft_Inpaint_Crop:
         paint = self._build_mask(source, has_mask, rect, region_mode, float(mask_threshold),
                                  bool(mask_invert), bool(mask_fill_holes),
                                  mask_region == "largest", int(mask_expand), dev)
-        _publish_state(uid, "crop", img, paint, mask_src, None, src_key)
+        _publish_state(uid, "crop", img, paint, mask_src, None, src_key, raw, angle, flip_mode)
         sig = _fast_sig(img)
         if uid and pause_for_crop and _server is not None and _SIG.get(uid) != sig:
             crop_coords = self._pause(uid, crop_coords)
@@ -2375,7 +2422,7 @@ class AGSoft_Inpaint_Crop:
             ru += " | " + _notes_text(plan["notes"], 1)
         report = _T(en, ru)
         preview = _tint_preview(model_imgs, model_masks)
-        _publish_state(uid, "crop", img, paint, mask_src, plan, src_key)
+        _publish_state(uid, "crop", img, paint, mask_src, plan, src_key, raw, angle, flip_mode)
         if uid and uid in _STATE:
             _STATE[uid]["report"] = en
             _notify(uid, "agsoft_inpaint_state")
@@ -2413,13 +2460,14 @@ class AGSoft_Outpaint:
     DESCRIPTION = (
         "Expands the canvas around the image: a typed canvas size with an anchor, margins, or a "
         "draggable canvas frame on the multiple_of grid. The source can be rotated and flipped "
-        "before the canvas is built. The image input is optional: the upload row, image_name, "
-        "the thumbnail picker or custom_path feeds the node directly. "
-        "Press ? (top right) for the full guide.\n---\n"
+        "before the canvas is built - drag the round handle to straighten a scan. The image input "
+        "is optional: the upload row, image_name, the thumbnail picker or custom_path feeds the "
+        "node directly. Press ? (top right) for the full guide.\n---\n"
         "Расширяет холст вокруг изображения: заданный размер с якорем, отступы либо перетаскиваемая "
-        "рамка холста по сетке multiple_of. Источник можно повернуть и отразить до построения холста. "
-        "Вход image опционален: ряд загрузки, image_name, окно эскизов или custom_path кормит ноду "
-        "напрямую. Нажмите ? (справа сверху) — подробное руководство."
+        "рамка холста по сетке multiple_of. Источник можно повернуть и отразить до построения "
+        "холста — тяните круглую ручку, чтобы выровнять скан. Вход image опционален: ряд загрузки, "
+        "image_name, окно эскизов или custom_path кормит ноду напрямую. "
+        "Нажмите ? (справа сверху) — подробное руководство."
     )
     CATEGORY = "AGSoft/Inpainting"
     WEB_DIRECTORY = "./web"
@@ -2463,9 +2511,10 @@ class AGSoft_Outpaint:
             "extend_left": ("INT", {"default": 0, "min": 0, "max": MAX_MARGIN, "step": 1,
                                     "tooltip": _T(
                 "Left margin, used when canvas_width = 0. Rounded to multiple_of; dragging the "
-                "frame writes it live and resets the typed sizes to 0.",
+                "frame writes it live and resets the typed sizes to 0 without a size jump.",
                 "Левое поле, работает при canvas_width = 0. Округляется по multiple_of; "
-                "перетаскивание рамки меняет его сразу и сбрасывает заданные размеры в 0.")}),
+                "перетаскивание рамки меняет его сразу и сбрасывает заданные размеры в 0 "
+                "без скачка размера.")}),
             "extend_right": ("INT", {"default": 0, "min": 0, "max": MAX_MARGIN, "step": 1,
                                      "tooltip": _T(
                 "Right margin, used when canvas_width = 0.",
@@ -2479,8 +2528,10 @@ class AGSoft_Outpaint:
                 "Bottom margin, used when canvas_height = 0.",
                 "Нижнее поле, работает при canvas_height = 0.")}),
             "fit_ratio": (["off"] + list(RATIOS.keys()), {"default": "off", "tooltip": _T(
-                "Pad the canvas to this aspect after the size; dragging a handle sets it to off.",
-                "Дополнить холст до соотношения после размера; перетаскивание ручки ставит off.")}),
+                "Pad the canvas to this aspect after the size; dragging a handle freezes the "
+                "current size into the margins and then sets it to off.",
+                "Дополнить холст до соотношения после размера; перетаскивание ручки фиксирует "
+                "текущий размер в отступах и затем ставит off.")}),
             "multiple_of": (MULTIPLES, {"default": "8", "tooltip": _T(
                 "Shared grid 1..256 for parameter arrows and frame handles. The canvas box is "
                 "rounded DOWN to it.",
@@ -2492,8 +2543,8 @@ class AGSoft_Outpaint:
                 "Чем заполняются новые поля. По умолчанию color — ровный цвет, его обычно ждут "
                 "outpaint-LoRA.")}),
             "fill_color": ("STRING", {"default": "#000000", "tooltip": _T(
-                "Fill colour for fill_mode = color. The panel has a 24-swatch palette.",
-                "Цвет заливки для fill_mode = color. В панели есть палитра на 24 образца.")}),
+                "Fill colour for fill_mode = color. The panel has a colour palette.",
+                "Цвет заливки для fill_mode = color. В панели есть палитра цветов.")}),
             "feathering": ("INT", {"default": 16, "min": 0, "max": 256, "step": 1, "tooltip": _T(
                 "Seam width used later by Stitch, not the model mask.",
                 "Ширина стыка для Inpaint Stitch, а не маска для модели.")}),
@@ -2565,9 +2616,9 @@ class AGSoft_Outpaint:
                  image_name: str = "", custom_path: str = "",
                  image: Optional[torch.Tensor] = None, mask: Optional[torch.Tensor] = None,
                  unique_id: Any = None) -> Tuple:
-        img = _resolve_image(image, custom_path, image_name)
+        raw = _resolve_image(image, custom_path, image_name)
         angle = _resolve_angle(angle_degrees, rotation_preset)
-        img = _orient(img, angle, flip_mode)
+        img = _orient(raw, angle, flip_mode)
         n, ih, iw, _ = img.shape
         dev = _device(device_mode)
         uid = str(unique_id) if unique_id is not None else ""
@@ -2586,7 +2637,7 @@ class AGSoft_Outpaint:
         plan = _plan_outpaint(iw, ih, (el, er, et, eb), int(canvas_width), int(canvas_height),
                               anchor, mult, fit_ratio, upscale_mode, int(target_width),
                               int(target_height), float(scale_factor), float(megapixels))
-        _publish_state(uid, "outpaint", img, paint, mask_src, plan, src_key)
+        _publish_state(uid, "outpaint", img, paint, mask_src, plan, src_key, raw, angle, flip_mode)
         y1, x1, y2, x2 = plan["box"]
         cw, ch = plan["crop_w"], plan["crop_h"]
         mw, mh = plan["model_w"], plan["model_h"]
