@@ -888,7 +888,7 @@ def _path_allowed(path) -> bool:
     return False
 
 
-def _cleanup_temp_previews(tmp_dir, max_age=3600) -> None:
+def _cleanup_temp_previews(tmp_dir, max_age=86640) -> None:
     """
     Removes stale temporary no-op previews older than max_age.
     ---
