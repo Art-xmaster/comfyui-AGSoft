@@ -36,7 +36,7 @@
 import { app } from "../../../scripts/app.js";
 import { api } from "../../../scripts/api.js";
 
-console.log("[AGSoft Inpaint] JS extension loaded v12.25r5 (rotate knob on the left + drag the picture inside the canvas)");
+console.log("[AGSoft Inpaint] JS extension loaded v12.25r7 (zoom to cursor + Space/button view pan)");
 
 const CROP_CLASS = "AGSoft_Inpaint_Crop";
 const OUTPAINT_CLASS = "AGSoft_Outpaint";
@@ -73,6 +73,8 @@ const ROT_POS = 0.25;
 const ROT_GAP = 30;
 const ROT_BAND = 34;
 const ROT_HIT = 10;
+const VIEW_KEEP = 48;
+const PAN_STEP = 40;
 const RESTORE_TICKS = [0, 60, 180, 420];
 const RESTORE_LOCK_MS = 1200;
 const PATH_DEBOUNCE_MS = 450;
@@ -1494,6 +1496,23 @@ function bindGlobal() {
         }
         const tag = (e.target && e.target.tagName) || "";
         if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+        // Space is a momentary pan modifier: it must not reach the graph canvas.
+        // Space — временный модификатор перемещения: он не должен уходить в граф.
+        if (e.code === "Space" || e.key === " ") {
+            let taken = false;
+            for (const st of livePanels) {
+                if (!st.hover || st.kind === "stitch") continue;
+                st.spaceDown = true;
+                st.setCursorStyle();
+                st.updateInfo();
+                taken = true;
+            }
+            if (taken) {
+                e.preventDefault();
+                e.stopPropagation();
+                return;
+            }
+        }
         for (const st of livePanels) {
             if (st.hover && st.key(e)) {
                 e.preventDefault();
@@ -1502,6 +1521,18 @@ function bindGlobal() {
             }
         }
     }, true);
+    const releaseSpace = () => {
+        for (const st of livePanels) {
+            if (!st.spaceDown) continue;
+            st.spaceDown = false;
+            st.setCursorStyle();
+            st.updateInfo();
+        }
+    };
+    document.addEventListener("keyup", (e) => {
+        if (e.code === "Space" || e.key === " ") releaseSpace();
+    }, true);
+    window.addEventListener("blur", releaseSpace);
     document.addEventListener("dragover", onCanvasDragOver, true);
     document.addEventListener("dragleave", onCanvasDragLeave, true);
     document.addEventListener("drop", onCanvasDrop, true);
@@ -1602,6 +1633,7 @@ function attach(node, kind) {
         view: { zoom: 1, px: 0, py: 0 }, disp: null, wipe: 0.5,
         overlay: kind !== "outpaint", collapsed: false, ready: false, stamp: 0,
         painting: false, erase: false, brush: 0.035, soft: 0.35, strokes: [],
+        panMode: false, spaceDown: false, panBtn: null,
         maskCanvas: null, maskDirty: true, maskVersion: 0, stroke: null,
         tintCanvas: null, tintKey: "", dirtyPaint: false, sentSig: "",
         vals: values(node), lastSig: "", lastSrcKey: "", loadSeq: 0, pathSeq: 0, pathTimer: null,
@@ -1694,8 +1726,8 @@ function attach(node, kind) {
         + "работы кисти подсветка включается сама."
         + (kind === "outpaint" ? " Здесь по умолчанию выключена." : " Здесь по умолчанию включена.");
 
-    const ROT_TIP = "Rotate: drag the knob · Shift 15° · Q +90 · H flip\n---\n"
-        + "Поворот: тяните ручку · Shift 15° · Q +90 · H отражение";
+    const ROT_TIP = "Wheel: zoom to cursor · Space+drag or ✋: move the view · double click: reset\n---\n"
+        + "Колесо: зум к курсору · Space+драг или ✋: двигать вид · двойной клик: сброс";
 
     if (kind !== "stitch") {
         bPaint = mkBtn(bar, "🖌", "agi-icon",
@@ -1725,6 +1757,16 @@ function attach(node, kind) {
                 + "Подогнать холст под картинку: убрать все поля и заданные размеры (F).");
         }
         bMask = mkBtn(bar, "◐", "agi-icon", HIGHLIGHT_TIP);
+        st.panBtn = mkBtn(bar, "✋", "agi-icon",
+            "Move the view: drag with the left button, wheel zooms to the cursor, "
+            + "double click resets. Space+drag does the same without this button.\n---\n"
+            + "Двигать вид: тяните левой кнопкой, колесо — зум к курсору, двойной клик — сброс. "
+            + "Space+драг делает то же самое без этой кнопки.");
+        st.panBtn.addEventListener("click", () => {
+            st.panMode = !st.panMode;
+            st.setCursorStyle();
+            st.updateInfo();
+        });
         if (kind === "crop") {
             bPause = mkBtn(bar, "⏸", "agi-icon",
                 "Stop again on the next run.\n---\nСнова остановиться на следующем запуске.");
@@ -2164,6 +2206,13 @@ function attach(node, kind) {
     // RED и перепроецируется, если его ориентация отличается.
     st.maskLayer = () => {
         if (st.strokes.length) return st.maskRaster();
+        // Only a socket mask may stand in for absent strokes. A server PNG marked
+        // "painted" is the brush artifact of the PREVIOUS run, so falling back to
+        // it would redraw the mask the user has just cleared.
+        // Заменять отсутствующие штрихи может только маска входа. Серверный PNG с
+        // пометкой painted — артефакт кисти ПРОШЛОГО прогона, поэтому откат к нему
+        // рисовал бы маску, которую пользователь только что очистил.
+        if (st.maskSrc !== "input") return null;
         const src = st.maskImg;
         if (!src || !st.imgW || !st.imgH) return null;
         const so = st.serverOrient;
@@ -2487,12 +2536,16 @@ function attach(node, kind) {
     };
 
     st.setCursorStyle = () => {
+        if (st.panMode || st.spaceDown) {
+            stage.style.cursor = (drag.st === st && drag.kind === "pan") ? "grabbing" : "grab";
+            return;
+        }
         stage.style.cursor = (st.painting && st.cursor && st.disp) ? "none"
             : (st.painting ? "crosshair" : "");
     };
 
     st.hoverCursor = (clientX, clientY) => {
-        if (st.painting) {
+        if (st.panMode || st.spaceDown || st.painting) {
             st.setCursorStyle();
             return;
         }
@@ -2631,7 +2684,8 @@ function attach(node, kind) {
         // уводит картинку от строки зума и сетки.
         const topBand = st.painting ? 0 : ROT_BAND;
         const usable = Math.max(24, h - topBand - 22);
-        let scale = Math.min(w / plan.cw, usable / plan.ch) * st.view.zoom;
+        const base = Math.min(w / plan.cw, usable / plan.ch);
+        let scale = base * st.view.zoom;
         let dx = (w - plan.cw * scale) / 2 + st.view.px;
         let dy = topBand + (usable - plan.ch * scale) / 2 + st.view.py;
         // While the canvas is dragged the view is frozen, so the frame edge and
@@ -2647,7 +2701,7 @@ function attach(node, kind) {
             drag.hold = null;
         }
         const dw = plan.cw * scale, dh = plan.ch * scale;
-        st.disp = { dx, dy, scale, plan };
+        st.disp = { dx, dy, scale, plan, base, band: topBand, usable };
         const fill = normHex(st.vals.fill_color) || "#000000";
         if (plan.extended) {
             ctx.fillStyle = String(st.vals.fill_mode) === "color" ? fill : "#1b2026";
@@ -3008,6 +3062,17 @@ function attach(node, kind) {
         st.maskDirty = true;
         st.boxKey = "";
         st.alphaKey = "";
+        st.tintKey = "";
+        // An empty stroke list must also drop the painted raster and its box:
+        // keeping them let the crop frame and the highlight rebuild themselves
+        // from the previous run the instant the brush was cleared.
+        // Пустой список штрихов обязан убрать и растр покраски, и его бокс: иначе
+        // кадр и подсветка пересобирались из прошлого прогона сразу после очистки.
+        if (!st.strokes.length && st.maskSrc !== "input") {
+            st.maskSeq = (st.maskSeq || 0) + 1;
+            st.maskImg = null;
+            st.maskBox = null;
+        }
         st.dirtyPaint = true;
         st.refreshMaskBox(true);
         st.exportPaint();
@@ -3044,6 +3109,9 @@ function attach(node, kind) {
         else if (!st.img) text = "🖼 Выберите файл · перетащите на ноду · ? справка";
         else if (drag.st === st && drag.kind === "rotate") text = "↻ Поворот: Shift = 15°, Alt = без магнита";
         else if (st.dirtyPaint) text = "✏ Маска изменена — нажмите Queue";
+        else if (st.panMode || st.spaceDown) {
+            text = "✋ Двигайте вид · колесо = зум к курсору · двойной клик = сброс";
+        }
         else if (st.painting) text = st.erase
             ? "🧽 Ластик · SOFT задаёт мягкость · ↶ отмена"
             : "🖌 Кольцо — это кисть · правая кнопка стирает · ↶ отмена";
@@ -3091,6 +3159,7 @@ function attach(node, kind) {
             b.classList.toggle("agi-on", String(st.vals.anchor || "center") === name);
         }
         if (bMask) bMask.classList.toggle("agi-on", !!st.overlay);
+        if (st.panBtn) st.panBtn.classList.toggle("agi-on", !!st.panMode);
         if (bPaint) bPaint.classList.toggle("agi-on", !!st.painting);
         const frameActive = kind === "crop" && mode === "frame" && !canvasScope;
         if (kind === "crop") {
@@ -3103,6 +3172,25 @@ function attach(node, kind) {
         }
     };
 
+    // Keep a part of the canvas on screen: panning must never lose the picture.
+    // Часть кадра всегда на экране: панорамирование не должно терять картинку.
+    st.clampView = (scale) => {
+        const d = st.disp;
+        if (!d || !d.plan) return;
+        const s = Math.max(1e-6, num(scale, d.scale));
+        const w = Math.max(1, stage.clientWidth || 1);
+        const h = Math.max(1, stage.clientHeight || 1);
+        const band = st.painting ? 0 : ROT_BAND;
+        const usable = Math.max(24, h - band - 22);
+        const dw = d.plan.cw * s, dh = d.plan.ch * s;
+        const keepX = Math.min(VIEW_KEEP, w / 3);
+        const keepY = Math.min(VIEW_KEEP, usable / 3);
+        const limX = Math.max(0, (w + dw) / 2 - keepX);
+        const limY = Math.max(0, (usable + dh) / 2 - keepY);
+        st.view.px = clamp(st.view.px, -limX, limX);
+        st.view.py = clamp(st.view.py, -limY, limY);
+    };
+
     st.wheel = (e) => {
         if (kind === "stitch") return;
         if (st.painting && e.altKey) {
@@ -3111,8 +3199,26 @@ function attach(node, kind) {
             st.draw();
             return;
         }
-        if (!st.disp) return;
-        st.view.zoom = clamp(st.view.zoom * (e.deltaY < 0 ? 1.12 : 1 / 1.12), 0.2, 12);
+        const d = st.disp;
+        if (!d || !d.plan || drag.st === st) return;
+        const p = st.local(e.clientX, e.clientY);
+        if (!p) return;
+        const z0 = st.view.zoom;
+        const z1 = clamp(z0 * (e.deltaY < 0 ? 1.12 : 1 / 1.12), 0.2, 12);
+        if (z1 === z0) return;
+        // Anchor the zoom under the pointer: the spot to paint stays put instead
+        // of running away from the mouse as the picture grows.
+        // Якорь зума — под курсором: нужное место остаётся на месте, а не убегает
+        // от мыши при увеличении картинки.
+        const s0 = Math.max(1e-6, d.scale);
+        const s1 = Math.max(1e-6, d.base * z1);
+        const u = (p.x - d.dx) / s0;
+        const v = (p.y - d.dy) / s0;
+        const w = Math.max(1, stage.clientWidth || 1);
+        st.view.zoom = z1;
+        st.view.px = p.x - u * s1 - (w - d.plan.cw * s1) / 2;
+        st.view.py = p.y - v * s1 - d.band - (d.usable - d.plan.ch * s1) / 2;
+        st.clampView(s1);
         st.draw();
     };
 
@@ -3124,6 +3230,16 @@ function attach(node, kind) {
         const unit = canvasScope ? st.grid() : 1;
         const step = (e.shiftKey ? 10 : 1) * unit;
         const arrows = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"];
+        if ((st.panMode || st.spaceDown) && arrows.includes(e.key)) {
+            const s = (e.shiftKey ? 4 : 1) * PAN_STEP;
+            if (e.key === "ArrowLeft") st.view.px += s;
+            if (e.key === "ArrowRight") st.view.px -= s;
+            if (e.key === "ArrowUp") st.view.py += s;
+            if (e.key === "ArrowDown") st.view.py -= s;
+            st.clampView();
+            st.draw();
+            return true;
+        }
         if (arrows.includes(e.key)) {
             const dx = e.key === "ArrowLeft" ? -step : (e.key === "ArrowRight" ? step : 0);
             const dy = e.key === "ArrowUp" ? -step : (e.key === "ArrowDown" ? step : 0);
@@ -3213,6 +3329,7 @@ function attach(node, kind) {
             if (!p) return;
             st.view.px = drag.pan.px + (p.x - drag.sx);
             st.view.py = drag.pan.py + (p.y - drag.sy);
+            st.clampView();
             st.draw();
             return;
         }
@@ -3337,7 +3454,11 @@ function attach(node, kind) {
             e.preventDefault();
             return;
         }
-        if (e.button === 1) {
+        // View pan wins over brush and frame handles: Space or the ✋ mode lets
+        // the user reach any edge while staying in the painting workflow.
+        // Перемещение вида важнее кисти и ручек: Space или режим ✋ дают добраться
+        // до любого края, не выходя из рабочего процесса рисования.
+        if (e.button === 1 || (e.button === 0 && (st.spaceDown || st.panMode))) {
             const p = st.local(e.clientX, e.clientY);
             if (!p) return;
             drag.st = st;
@@ -3345,6 +3466,7 @@ function attach(node, kind) {
             drag.sx = p.x;
             drag.sy = p.y;
             drag.pan = { px: st.view.px, py: st.view.py };
+            st.setCursorStyle();
             e.preventDefault();
             return;
         }
@@ -3473,8 +3595,9 @@ function attach(node, kind) {
     if (bUndo) bUndo.addEventListener("click", () => st.undo());
     if (bClear) bClear.addEventListener("click", () => {
         st.strokes = [];
+        st.stroke = null;
         st.saveStrokes();
-        st.flash("Нарисованная маска очищена");
+        st.flash("Нарисованная маска очищена — нажмите Queue");
     });
     if (bWipe) bWipe.addEventListener("click", () => {
         st.wipe = 0.5;
@@ -3540,8 +3663,14 @@ function attach(node, kind) {
     };
 
     st.loadMask = (url) => {
+        const seq = st.maskSeq = (st.maskSeq || 0) + 1;
         const im = new Image();
         im.onload = () => {
+            // A painted server raster is never a display mask: it belongs to the
+            // strokes, which are drawn from their own list anyway.
+            // Серверный растр покраски никогда не маска для показа: он принадлежит
+            // штрихам, которые и так рисуются из своего списка.
+            if (seq !== st.maskSeq || st.maskSrc !== "input") return;
             st.maskImg = im;
             st.tintKey = "";
             st.boxKey = "";
@@ -3550,7 +3679,11 @@ function attach(node, kind) {
             st.updateInfo();
             st.draw();
         };
-        im.onerror = () => { st.maskImg = null; st.alphaKey = ""; };
+        im.onerror = () => {
+            if (seq !== st.maskSeq) return;
+            st.maskImg = null;
+            st.alphaKey = "";
+        };
         im.src = url;
     };
 
@@ -3638,10 +3771,23 @@ function attach(node, kind) {
                     a: angNorm(num(data.angle, 0)),
                     f: String(data.flip || "none"),
                 };
+                // Drop the painted raster as soon as the server stops reporting a
+                // socket mask, so a cleared brush cannot resurrect it.
+                // Убираем растр покраски, как только сервер перестаёт сообщать о
+                // маске входа, чтобы очищенная кисть не воскресила его.
+                if (st.maskSrc !== "input" && st.maskImg) {
+                    st.maskSeq = (st.maskSeq || 0) + 1;
+                    st.maskImg = null;
+                    st.maskBox = null;
+                    st.alphaKey = "";
+                    st.boxKey = "";
+                    st.tintKey = "";
+                    st.refreshMaskBox(true);
+                }
                 if (data.stamp !== st.stamp) {
                     st.stamp = data.stamp;
                     st.loadImage(api.apiURL(data.image), data.w, data.h);
-                    st.loadMask(api.apiURL(data.mask));
+                    if (st.maskSrc === "input") st.loadMask(api.apiURL(data.mask));
                     if (st.strokes.length && String(data.paint_sig || "") !== st.sentSig) st.exportPaint();
                 }
                 st.updateInfo();
