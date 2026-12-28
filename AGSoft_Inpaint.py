@@ -129,7 +129,7 @@ except Exception:
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-# print("[AGSoft Inpaint] v12.25r3 loaded (unoriented preview contract + rotate handle support)")
+# print("[AGSoft Inpaint] v12.25r4 loaded (recursive input list + permissive source validation)")
 
 NAMESPACE = "agsoft_inpaint"
 ALGO_SALT = "ags-inpaint-9"
@@ -1459,17 +1459,36 @@ _input_list_cache: Dict[str, Any] = {"at": 0.0, "files": []}
 
 
 def _input_images() -> List[str]:
-    """Image names from input, briefly cached: INPUT_TYPES runs on every UI render.
-    Имена картинок из input с коротким кэшем: INPUT_TYPES зовётся на каждый рендер."""
+    """Image names from input INCLUDING subfolders, briefly cached.
+    Имена картинок из input ВКЛЮЧАЯ подпапки, с коротким кэшем."""
     now = time.time()
     if now - float(_input_list_cache["at"]) < INPUT_LIST_TTL:
         return list(_input_list_cache["files"])
     names: List[str] = []
     try:
-        folder = folder_paths.get_input_directory()
-        names = [n for n in os.listdir(folder)
-                 if os.path.isfile(os.path.join(folder, n)) and not n.startswith(PREVIEW_PREFIX)]
-        names = sorted(folder_paths.filter_files_content_types(names, ["image"]))
+        root = os.path.realpath(folder_paths.get_input_directory())
+        base_depth = root.rstrip(os.sep).count(os.sep)
+        # The picker walks subfolders, so the combo must list them too: a file it
+        # offers has to be a legal combo value, or validation rejects the run.
+        # Окно эскизов ходит по подпапкам, значит и комбо обязан их перечислять:
+        # предложенный файл должен быть допустимым значением комбо.
+        for current, dirs, files in os.walk(root):
+            dirs.sort()
+            if current.rstrip(os.sep).count(os.sep) - base_depth >= THUMBS_DEPTH:
+                dirs[:] = []
+            rel = os.path.relpath(current, root)
+            sub = "" if rel == "." else rel.replace("\\", "/")
+            for name in files:
+                if name.startswith(PREVIEW_PREFIX):
+                    continue
+                if os.path.splitext(name)[1].lower() not in IMAGE_EXTS:
+                    continue
+                names.append(sub + "/" + name if sub else name)
+                if len(names) >= THUMBS_SCAN_LIMIT:
+                    break
+            if len(names) >= THUMBS_SCAN_LIMIT:
+                break
+        names = sorted(folder_paths.filter_files_content_types(names, ["image"]))[:THUMBS_LIMIT]
     except Exception as exc:
         logger.debug("[AGSoft Inpaint] input listing skipped: %s", exc)
     _input_list_cache["at"] = now
@@ -1525,6 +1544,27 @@ def _resolve_image(image: Optional[torch.Tensor], custom_path: str, image_name: 
             "Нет изображения: подключите вход image, воспользуйтесь рядом загрузки, "
             "перетащите файл на ноду, выберите image_name или задайте custom_path."))
     return _norm_image(_load_image_file(path))
+
+
+def _validate_source(kwargs: Dict[str, Any]) -> Any:
+    """Permissive validation shared by Crop and Outpaint.
+    Разрешающая валидация, общая для Crop и Outpaint."""
+    # A linked input arrives as [node_id, slot]; the tensor wins over any file.
+    # Подключённый вход приходит как [node_id, slot]; тензор важнее любого файла.
+    for key in ("image", "image_name", "custom_path"):
+        if isinstance(kwargs.get(key), (list, tuple)):
+            return True
+    name = str(kwargs.get("image_name", "") or "").strip()
+    custom = str(kwargs.get("custom_path", "") or "").strip()
+    # Nothing chosen yet: the node itself reports the missing source at run time.
+    # Ничего не выбрано: о нехватке источника нода сообщит сама при прогоне.
+    if not name and not custom:
+        return True
+    path = _source_path(custom, name)
+    if path and os.path.isfile(path):
+        return True
+    return _T("Image file not found: " + (custom or name),
+              "Файл изображения не найден: " + (custom or name))
 
 
 def _ensure_preview_sync(custom_path: str) -> Optional[Dict[str, Any]]:
@@ -2280,6 +2320,12 @@ class AGSoft_Inpaint_Crop:
         """The painted mask is not a graph input, so it must enter the cache key."""
         return _cache_key(unique_id, kwargs)
 
+    @classmethod
+    def VALIDATE_INPUTS(cls, **kwargs: Any) -> Any:
+        """A subfolder pick or a fresh upload must not fail the combo membership test.
+        Выбор из подпапки или свежая загрузка не должны падать на членстве в комбо."""
+        return _validate_source(kwargs)
+
     def _build_mask(self, source: torch.Tensor, has_mask: bool,
                     rect: Optional[Tuple[int, int, int, int]], region_mode: str,
                     threshold: float, invert: bool, holes: bool, largest: bool,
@@ -2602,6 +2648,12 @@ class AGSoft_Outpaint:
     def IS_CHANGED(cls, unique_id: Any = None, **kwargs: Any) -> str:
         """The painted mask is not a graph input, so it must enter the cache key."""
         return _cache_key(unique_id, kwargs)
+
+    @classmethod
+    def VALIDATE_INPUTS(cls, **kwargs: Any) -> Any:
+        """A subfolder pick or a fresh upload must not fail the combo membership test.
+        Выбор из подпапки или свежая загрузка не должны падать на членстве в комбо."""
+        return _validate_source(kwargs)
 
     def outpaint(self, canvas_width: int = 0, canvas_height: int = 0,
                  anchor: str = "center", extend_left: int = 0, extend_right: int = 0,
